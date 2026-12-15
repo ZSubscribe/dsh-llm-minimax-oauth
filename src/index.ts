@@ -42,6 +42,7 @@ export { runAuthorization, startAuthorization, waitForToken, generatePkcePair, r
 export type { DeviceCodeResponse, PollOptions, AuthorizationResult, AuthorizationStart } from './oauth.ts'
 
 export { MiniMaxAdapter, readSerializedToken, buildImageRequestTarget } from './adapter.ts'
+export type { MiniMaxImageRequestTarget } from './adapter.ts'
 export type {
   MiniMaxAttachmentResolver,
   MiniMaxAttachmentStore,

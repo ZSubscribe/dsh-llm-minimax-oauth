@@ -277,8 +277,31 @@ interface AnthropicRequest {
  */
 type MiniMaxImageRef = Parameters<typeof requestImageHandleText>[0]
 
+/**
+ * The request-image projection this route asks the attachment service for.
+ *
+ * The harness owns the vocabulary of a request-image target and renamed its
+ * byte budget in `0.3.0`: through `0.2.x` a target carried one `maxBytes`
+ * field, from `0.3.0` it carries a `maxImageBytes` hard limit plus an
+ * `imageTargetBytes` target that must not exceed the limit. The route states
+ * the same budget under every name, so the target satisfies whichever
+ * generation the host runs and each generation reads only the names it knows.
+ */
+export interface MiniMaxImageRequestTarget {
+  /** Width of the projected image in pixels. */
+  readonly width: number
+  /** Height of the projected image in pixels. */
+  readonly height: number
+  /** Byte budget of a request image, under the name used through `0.2.x`. */
+  readonly maxBytes: number
+  /** Hard byte limit of a request image, under the name used from `0.3.0`. */
+  readonly maxImageBytes: number
+  /** Target byte size of a request image, under the name used from `0.3.0`. */
+  readonly imageTargetBytes: number
+}
+
 /** The request-image projection this route asks the attachment service for. */
-type MiniMaxImageTarget = ReturnType<LlmAdapter['imageRequestTarget']>
+type MiniMaxImageTarget = MiniMaxImageRequestTarget
 
 /**
  * The request-image variant this route receives from the attachment service.
@@ -376,12 +399,13 @@ interface MiniMaxPreparedImage extends MiniMaxRequestImage {
 export function buildImageRequestTarget(dimensions: {
   width: number
   height: number
-}): Record<string, unknown> {
-  const target: Record<string, unknown> = { ...dimensions }
-  target.maxBytes = MINIMAX_REQUEST_IMAGE_MAX_BYTES
-  target.maxImageBytes = MINIMAX_REQUEST_IMAGE_MAX_BYTES
-  target.imageTargetBytes = MINIMAX_REQUEST_IMAGE_MAX_BYTES
-  return target
+}): MiniMaxImageRequestTarget {
+  return {
+    ...dimensions,
+    maxBytes: MINIMAX_REQUEST_IMAGE_MAX_BYTES,
+    maxImageBytes: MINIMAX_REQUEST_IMAGE_MAX_BYTES,
+    imageTargetBytes: MINIMAX_REQUEST_IMAGE_MAX_BYTES,
+  }
 }
 
 /**
@@ -1097,9 +1121,8 @@ export class MiniMaxAdapter extends LlmAdapter {
    * generation uses, because the harness renamed them: through `0.2.x` a
    * target carried one `maxBytes` field, from `0.3.0` it carries a
    * `maxImageBytes` hard limit plus an `imageTargetBytes` target that must
-   * not exceed it. The base implementation of the harness names the fields
-   * of its own generation, so the route reads the field names from it and
-   * states the same budget in whichever shape is current.
+   * not exceed it. The route states the same budget under every name, so the
+   * target is valid on either generation.
    * @param provider - the provider route that owns the model.
    * @param model - the model the image is sent to.
    * @param image - the durable image reference.
@@ -1125,7 +1148,7 @@ export class MiniMaxAdapter extends LlmAdapter {
    */
   private imageTargetFor(image: MiniMaxImageRef): MiniMaxImageTarget {
     const dimensions = projectImageDimensions(image.width, image.height)
-    return buildImageRequestTarget(dimensions) as unknown as MiniMaxImageTarget
+    return buildImageRequestTarget(dimensions)
   }
 
   override providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined {
