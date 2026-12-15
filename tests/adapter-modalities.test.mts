@@ -182,7 +182,12 @@ test('adapter: an image request asks for the route image target', async () => {
   const target = attachments.calls[0].target
   assert.ok(target.width <= 2048, 'the requested width must fit the pixel budget')
   assert.ok(target.height <= 2048, 'the requested height must fit the pixel budget')
-  assert.ok(target.maxBytes > 0, 'the request must state a byte target')
+  // The harness renamed the byte budget of a request-image target in 0.3.0:
+  // `maxBytes` became a `maxImageBytes` limit plus an `imageTargetBytes`
+  // target, so the route states its budget in whichever shape is current.
+  const budget = target as unknown as Record<string, number | undefined>
+  const stated = budget.maxBytes ?? budget.maxImageBytes ?? budget.imageTargetBytes
+  assert.ok(typeof stated === 'number' && stated > 0, 'the request must state a byte target')
 })
 
 test('adapter: a request without an attachment service reports an unsupported image', async () => {

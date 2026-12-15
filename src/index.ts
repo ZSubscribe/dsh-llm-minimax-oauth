@@ -41,7 +41,7 @@ export type { MiniMaxAuthState } from './store.ts'
 export { runAuthorization, startAuthorization, waitForToken, generatePkcePair, requestDeviceCode, pollForToken, expiredInToUnixSeconds } from './oauth.ts'
 export type { DeviceCodeResponse, PollOptions, AuthorizationResult, AuthorizationStart } from './oauth.ts'
 
-export { MiniMaxAdapter, readSerializedToken } from './adapter.ts'
+export { MiniMaxAdapter, readSerializedToken, buildImageRequestTarget } from './adapter.ts'
 export type {
   MiniMaxAttachmentResolver,
   MiniMaxAttachmentStore,

@@ -360,18 +360,45 @@ interface MiniMaxPreparedImage extends MiniMaxRequestImage {
 }
 
 /**
+ * Build the request-image target of this route.
+ *
+ * The harness owns the attachment vocabulary, and it renamed the byte budget
+ * of a request-image target in `0.3.0`: through `0.2.x` a target carried one
+ * `maxBytes` field, from `0.3.0` it carries a `maxImageBytes` hard limit plus
+ * an `imageTargetBytes` target that must not exceed the limit. The route does
+ * not know which generation the host runs, and a target that names the wrong
+ * field is rejected by the attachment service (`INVALID_ATTACHMENT_REF`), so
+ * the same budget is stated under every name: each generation reads only the
+ * names it knows and ignores the others.
+ * @param dimensions - the dimensions this route asks for.
+ * @returns the request-image target, in the shape of any harness generation.
+ */
+export function buildImageRequestTarget(dimensions: {
+  width: number
+  height: number
+}): Record<string, unknown> {
+  const target: Record<string, unknown> = { ...dimensions }
+  target.maxBytes = MINIMAX_REQUEST_IMAGE_MAX_BYTES
+  target.maxImageBytes = MINIMAX_REQUEST_IMAGE_MAX_BYTES
+  target.imageTargetBytes = MINIMAX_REQUEST_IMAGE_MAX_BYTES
+  return target
+}
+
+/**
  * Read every image occurrence of a request through the attachment service.
  *
  * The service returns the exact bytes for one request version, so the same
  * attachment read twice yields the same image and is read once.
  * @param messages - the request history.
  * @param attachments - the host's attachment service.
+ * @param buildTarget - builds the request-image target of one reference.
  * @param signal - cancellation for the read.
  * @returns the prepared images, keyed by attachment id.
  */
 async function prepareRequestImages(
   messages: readonly RequestMessage[],
   attachments: MiniMaxAttachmentStore,
+  buildTarget: (ref: MiniMaxImageRef) => MiniMaxImageTarget,
   signal?: AbortSignal,
 ): Promise<Map<string, MiniMaxPreparedImage>> {
   const refs = new Map<string, MiniMaxImageRef>()
@@ -384,12 +411,7 @@ async function prepareRequestImages(
   }
   const prepared = new Map<string, MiniMaxPreparedImage>()
   for (const [attachmentId, ref] of refs) {
-    const dimensions = projectImageDimensions(ref.width, ref.height)
-    const image = await attachments.readImageRequest(
-      ref,
-      { ...dimensions, maxBytes: MINIMAX_REQUEST_IMAGE_MAX_BYTES },
-      signal,
-    )
+    const image = await attachments.readImageRequest(ref, buildTarget(ref), signal)
     prepared.set(attachmentId, { ...image, attachmentId })
   }
   return prepared
@@ -1070,6 +1092,14 @@ export class MiniMaxAdapter extends LlmAdapter {
    * The route sends images as base64, so the budget is stated in the encoded
    * length the wire body actually carries, and the pixel budget keeps an
    * oversized picture from becoming an oversized payload.
+   *
+   * The byte budget is stated under the field names the running harness
+   * generation uses, because the harness renamed them: through `0.2.x` a
+   * target carried one `maxBytes` field, from `0.3.0` it carries a
+   * `maxImageBytes` hard limit plus an `imageTargetBytes` target that must
+   * not exceed it. The base implementation of the harness names the fields
+   * of its own generation, so the route reads the field names from it and
+   * states the same budget in whichever shape is current.
    * @param provider - the provider route that owns the model.
    * @param model - the model the image is sent to.
    * @param image - the durable image reference.
@@ -1080,8 +1110,22 @@ export class MiniMaxAdapter extends LlmAdapter {
     _model: string,
     image: MiniMaxImageRef,
   ): MiniMaxImageTarget {
+    return this.imageTargetFor(image)
+  }
+
+  /**
+   * Build the request-image target of one image.
+   *
+   * The route reads its images through the attachment service of the running
+   * host, and that service rejects a target that names the byte budget in
+   * the wrong shape, so the same budget is stated under every field name the
+   * harness generations use.
+   * @param image - the durable image reference.
+   * @returns the dimensions and byte target the attachment service should honor.
+   */
+  private imageTargetFor(image: MiniMaxImageRef): MiniMaxImageTarget {
     const dimensions = projectImageDimensions(image.width, image.height)
-    return { ...dimensions, maxBytes: MINIMAX_REQUEST_IMAGE_MAX_BYTES }
+    return buildImageRequestTarget(dimensions) as unknown as MiniMaxImageTarget
   }
 
   override providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined {
@@ -1462,7 +1506,12 @@ export class MiniMaxAdapter extends LlmAdapter {
   ): Promise<Map<string, MiniMaxPreparedImage>> {
     const attachments = this.resolveAttachments?.()
     if (attachments === undefined) return new Map()
-    const images = await prepareRequestImages(messages, attachments, signal)
+    const images = await prepareRequestImages(
+      messages,
+      attachments,
+      (ref) => this.imageTargetFor(ref),
+      signal,
+    )
     if (images.size === 0) return images
     const offloadImages = requiredImageOffload(
       messages,
