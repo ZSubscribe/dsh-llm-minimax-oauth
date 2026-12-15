@@ -1,7 +1,7 @@
 # dsh-llm-minimax-oauth
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.2.2--rc.3-blueviolet)](https://github.com/deepseek-ai/deepseek-harness)
+[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.2-blueviolet)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node](https://img.shields.io/badge/node-%5E22.19%20%7C%20%3E%3D24-green)](https://nodejs.org)
 [![OAuth](https://img.shields.io/badge/OAuth-2.0%20PKCE-blue)](https://datatracker.ietf.org/doc/html/rfc8628)
 [![Platform](https://img.shields.io/badge/MiniMax-Global%20%7C%20CN-orange)](https://platform.minimax.io)
@@ -49,10 +49,10 @@ separate route ids so the two authentication channels never collide.
 
 ## Prerequisites
 
-- **DeepSeek Harness** `0.2.2-rc.3` (this build targets exactly this
-  harness version — the harness refuses a plugin whose declared DSH
+- **DeepSeek Harness** `>=0.2.2-rc.3 <0.4.0-0` (the harness accepts a version
+  range here — the harness refuses a plugin whose declared DSH
   requirement does not match the running runtime; see
-  [Versions](#versions) for the build that matches yours)
+  [Versions](#versions) for the releases and the range they cover)
 - **Node.js** `^22.19.0` or `>=24.0.0`
 - A MiniMax account with an active **Coding Plan** or **Credits** balance
   on [platform.minimax.io](https://platform.minimax.io) (Global) or
@@ -63,24 +63,31 @@ separate route ids so the two authentication channels never collide.
 
 ## Versions
 
-This plugin ships **one build per DeepSeek Harness build**. The harness
-refuses to load a plugin whose declared DSH requirement does not match the
-running runtime, and it identifies a plugin by `name@version` — so one build
-cannot serve two harness builds.
+This plugin ships **one build for a range of DeepSeek Harness builds**. The
+harness refuses to load a plugin whose declared DSH requirement does not
+match the running runtime, so the plugin declares the whole window it was
+verified against — `engines.dsh` — and the four `@deepseek-ai/dsh-*` peer
+dependencies state the same range.
+
+The plugin version is its own line (`0.3.0`), independent of the harness
+build: the harness identifies a plugin by `name@version`, so one release can
+serve every harness build in its range. Older releases, which pinned one
+harness build each, are listed in the table below with the build they served.
 
 Check which harness you run (`dsh --version`, or read `desktopVersion` from
 `resources/runtime/primary-runtime/runtime.json` in your DeepSeek Harness
-installation), then take the build that matches it:
+installation), then take a release whose range covers it:
 
-| DSH version | Plugin version | Git tag | Branch |
+| Plugin version | Supported DSH range | Git tag | Branch |
 | --- | --- | --- | --- |
+| `0.3.0` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.0` | `main` |
 | `0.2.2-rc.3` | `0.2.2-rc.3` | `v0.2.2-rc.3` | `main` |
 | `0.2.2-rc.1` | `0.2.2-rc.1` | `v0.2.2-rc.1` | `release/dsh-0.2.2-rc.1` |
 
-Install the matching build by pinning its tag:
+Install the matching release by pinning its tag:
 
 ```sh
-dsh plugin --profile web add "https://github.com/ZSubscribe/dsh-llm-minimax-oauth.git#v0.2.2-rc.3"
+dsh plugin --profile web add "https://github.com/ZSubscribe/dsh-llm-minimax-oauth.git#v0.3.0"
 ```
 
 The full matrix, including older builds, lives in
@@ -88,8 +95,8 @@ The full matrix, including older builds, lives in
 
 ## Harness compatibility
 
-This plugin targets **DeepSeek Harness `0.2.2-rc.3`**. The `0.2.x` line
-changed the LLM message model, and the adapter is written against the new
+This plugin targets **DeepSeek Harness `>=0.2.2-rc.3 <0.4.0-0`**. The `0.2.x`
+line changed the LLM message model, and the adapter is written against the new
 vocabulary:
 
 | Harness fact | `0.1.x` | `0.2.x` (this plugin) |
@@ -385,32 +392,36 @@ by hand, bump everything with one command:
 
 ```bash
 # preview only
-npm run sync-dsh -- 0.2.2-rc.3 --dry-run
+npm run sync-dsh -- 0.3.0-rc.2 --dry-run
 
 # update + clean install + rebuild + run all suites
-npm run sync-dsh -- 0.2.2-rc.3
+npm run sync-dsh -- 0.3.0-rc.2
+
+# keep the current floor, extend the ceiling
+npm run sync-dsh -- 0.3.0-rc.2 --min 0.2.2-rc.3
 ```
 
 The script ([`scripts/sync-dsh-versions.mjs`](scripts/sync-dsh-versions.mjs))
 updates:
 
-- `package.json` `version` — the plugin version **is** the DSH version, so one
-  build serves exactly one harness build and the `name@version` identity stays
-  unambiguous
-- `package.json` `engines.dsh` — the exact harness build this plugin targets
-  (the harness checks this field first and ignores the peer ranges)
-- the four `@deepseek-ai/dsh-*` peerDependencies, pinned to the same version
+- `package.json` `version` — the plugin's own version line, independent of the
+  harness build (one release serves a whole range of harness builds)
+- `package.json` `engines.dsh` — the **range** of harness builds this plugin
+  supports (the harness checks this field first and ignores the peer ranges);
+  the floor is the oldest build still supported, the ceiling is the next
+  minor line above the newest verified build
+- the four `@deepseek-ai/dsh-*` peerDependencies, stating the same range
 - the `@deepseek-ai/cordis` peer range and the `@earendil-works/pi-ai`
-  dependency range, copied from the published `dsh-llm` / `dsh-llm-pi-ai`
-  manifests
+  dependency range
 - the README badge, prerequisites bullet, compatibility paragraph
-- the version matrix in [`docs/VERSIONS.md`](docs/VERSIONS.md)
+- the release ledger in [`docs/VERSIONS.md`](docs/VERSIONS.md)
 - `DSH`-prefixed version references in source and test comments
 - `package-lock.json`, `node_modules/` and `lib/` (clean install, rebuild,
   all test suites)
 
-Useful flags: `--no-install`, `--no-build`, `--no-test`, `--cordis <range>`,
-`--pi-ai <range>`, `--plugin-version <version>`, `--branch <name>`.
+Useful flags: `--min <version>`, `--no-install`, `--no-build`, `--no-test`,
+`--cordis <range>`, `--pi-ai <range>`, `--plugin-version <version>`,
+`--branch <name>`.
 
 Upstream releases occasionally remove client packages (0.2.2 dropped
 `@deepseek-ai/dsh-client-runtime`). The script does not guess those
@@ -420,8 +431,8 @@ structural changes — if a release removes one, update `dsh.client.inject` /
 
 ```bash
 git add -A
-git commit -m "chore: support DeepSeek Harness <version>"
-git tag -a v<version> -m "DeepSeek Harness <version>"
+git commit -m "chore: support DeepSeek Harness >=<floor> <<ceiling>"
+git tag -a v<plugin-version> -m "DeepSeek Harness >=<floor> <<ceiling>"
 git push origin main --tags
 ```
 

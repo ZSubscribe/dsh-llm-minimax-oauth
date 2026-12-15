@@ -43,7 +43,7 @@
  *     background and writes to the store on success; the client polls
  *     `GET /status` until `logged_in` flips.
  *
- * Harness contract implemented here (DSH `0.2.2-rc.3`):
+ * Harness contract implemented here (DSH `>=0.2.2-rc.3 <0.4.0-0`):
  *   - `ctx.llm.registerAdapter(providers, adapter)` and
  *     `ctx.llm.registerConfigurableProviders(entries)` keep their shapes;
  *     the configurable-provider entry gained `defaultBaseURL` and
@@ -52,6 +52,10 @@
  *     `@deepseek-ai/dsh-host-webserver`; the handler receives the raw Node
  *     `IncomingMessage`/`ServerResponse`, so a JSON body must be read from
  *     the request stream rather than read off a `body` property.
+ *   - From `0.2.3-alpha.1` a route also carries an `auth` rule and defaults
+ *     to `required`. The four routes below declare `auth: 'anonymous'`
+ *     (the Web UI fetches them from the browser without a peer session);
+ *     older hosts have no such field and ignore it.
  *
  * @module dsh-llm-minimax-oauth/apply
  */
@@ -74,6 +78,29 @@ import {
   type MiniMaxProviderProfile,
 } from './const.ts'
 import { MiniMaxAdapter, type MiniMaxAttachmentStore, type SerializedToken } from './adapter.ts'
+
+/**
+ * Authentication rule of a webserver route.
+ *
+ * `0.2.3-alpha.1` introduced the rule and made `required` the default, so a
+ * route that does not declare one is refused on a newer host while an older
+ * host (which has no rule at all) admits everybody. The rule type is
+ * redeclared here instead of imported: the installed `@deepseek-ai/dsh-host-webserver`
+ * may still be the older one, and its `WebRoute` has no `auth` field, so the
+ * extra property would be a type error there.
+ */
+type RouteAuthPolicy = 'anonymous' | 'required' | 'deny'
+
+/**
+ * A route shape both host generations accept.
+ *
+ * The intersection keeps the host's own `WebRoute` contract (so `register()`
+ * still type-checks) and adds the optional `auth` rule that newer hosts
+ * read. An older host ignores the extra field and admits the request as it
+ * always did; a newer host reads the rule and admits the browser's own
+ * unauthenticated fetch.
+ */
+type CompatibleWebRoute = WebRoute & { auth?: RouteAuthPolicy }
 
 /**
  * Largest request body the OAuth endpoints accept.
@@ -400,14 +427,21 @@ export async function apply(ctx: Context) {
   // the binding and crashes with `Cannot read properties of undefined
   // (reading 'exact')` at `register()` line 109. We mirror the built-ins
   // and call the method directly in each `ctx.effect` callback.
+  // The Web UI fetches these endpoints from the browser, which carries no
+  // peer session. Hosts from `0.2.3-alpha.1` on default a route to
+  // `required`, so the rule is declared explicitly: an older host ignores
+  // the field (it has no rule at all and admits the request), a newer host
+  // reads `anonymous` and admits the browser's own fetch. The host's
+  // Host/Origin fence still applies to anonymous routes.
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/minimax-oauth/status',
+    auth: 'anonymous',
     handler: async (_req, res) => {
       const data = await surface.status()
       sendJson(res, 200, data)
     },
-  }), 'llm-minimax-oauth: GET /minimax-oauth/status')
+  } as CompatibleWebRoute), 'llm-minimax-oauth: GET /minimax-oauth/status')
 
   // Phase-1 endpoint: returns the verification URL + user code immediately
   // and starts token polling in the background. The browser opening is the
@@ -415,6 +449,7 @@ export async function apply(ctx: Context) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/minimax-oauth/start',
+    auth: 'anonymous',
     handler: async (req, res) => {
       try {
         const body = await readJsonBody(req)
@@ -429,7 +464,7 @@ export async function apply(ctx: Context) {
         sendJson(res, 500, { error: (err as Error).message })
       }
     },
-  }), 'llm-minimax-oauth: POST /minimax-oauth/start')
+  } as CompatibleWebRoute), 'llm-minimax-oauth: POST /minimax-oauth/start')
 
   // Backwards-compatible alias for older clients still calling `/login`.
   // Returns the same `{userCode, verificationUri}` shape as `/start`; the
@@ -437,6 +472,7 @@ export async function apply(ctx: Context) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/minimax-oauth/login',
+    auth: 'anonymous',
     handler: async (req, res) => {
       try {
         const body = await readJsonBody(req)
@@ -451,11 +487,12 @@ export async function apply(ctx: Context) {
         sendJson(res, 500, { error: (err as Error).message })
       }
     },
-  }), 'llm-minimax-oauth: POST /minimax-oauth/login')
+  } as CompatibleWebRoute), 'llm-minimax-oauth: POST /minimax-oauth/login')
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/minimax-oauth/logout',
+    auth: 'anonymous',
     handler: async (req, res) => {
       try {
         const body = await readJsonBody(req)
@@ -466,7 +503,7 @@ export async function apply(ctx: Context) {
         sendJson(res, 500, { error: (err as Error).message })
       }
     },
-  }), 'llm-minimax-oauth: POST /minimax-oauth/logout')
+  } as CompatibleWebRoute), 'llm-minimax-oauth: POST /minimax-oauth/logout')
 }
 
 // Keep the route type referenced so the `@deepseek-ai/dsh-host-webserver`

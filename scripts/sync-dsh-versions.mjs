@@ -1,30 +1,44 @@
 #!/usr/bin/env node
 /**
- * One-command DeepSeek Harness version bump for this plugin.
+ * One-command DeepSeek Harness compatibility bump for this plugin.
  *
- *   npm run sync-dsh -- 0.2.2-rc.3
+ *   npm run sync-dsh -- 0.3.0-rc.2
  *
- * It updates, in one pass:
- *   - package.json version (the DSH version itself: one plugin build per DSH build)
- *   - the four @deepseek-ai/dsh-* peerDependencies
- *   - `engines.dsh` (the exact DSH build this plugin targets)
- *   - @deepseek-ai/cordis peer range (copied from dsh-llm's own peer range)
- *   - @earendil-works/pi-ai dependency range (copied from dsh-llm-pi-ai)
+ * The plugin supports a *range* of harness builds, not one build per plugin
+ * release, so this script maintains that range instead of pinning a single
+ * version. It updates, in one pass:
+ *   - package.json version (the plugin's own version line, decoupled from DSH)
+ *   - the four @deepseek-ai/dsh-* peerDependencies (the same DSH range)
+ *   - `engines.dsh` (the DSH range this plugin supports)
+ *   - @deepseek-ai/cordis peer range
+ *   - @earendil-works/pi-ai dependency range
  *   - README badge / prerequisites / compatibility version strings
- *   - the version matrix in docs/VERSIONS.md
- *   - `DSH \`<version>\`` references in source and test comments
+ *   - the release ledger in docs/VERSIONS.md
+ *   - `DSH `<version>`` references in source and test comments
  *   - package-lock.json, node_modules, lib/ (clean install + rebuild + tests)
  *
+ * The DSH range is derived from two versions:
+ *   - the floor: the oldest harness build the plugin still supports
+ *     (`--min`, default: the current `engines.dsh` floor)
+ *   - the ceiling: the next minor line above the newest verified harness
+ *     build, so the range stays open for the patch and prerelease builds of
+ *     that line (`0.3.0-rc.2` -> `>=<floor> <0.4.0`)
+ *
+ * The harness compares `engines.dsh` with `semver.satisfies(version, range,
+ * { includePrerelease: true })`, so a range written this way admits every
+ * prerelease build between the floor and the ceiling.
+ *
  * Options:
- *   --cordis <range|version>    override the cordis peer range (bare version -> ~x.y.z)
- *   --pi-ai <range>             override the @earendil-works/pi-ai dependency range
- *   --plugin-version <version>  override the derived plugin version
- *   --branch <name>             branch recorded in the version matrix (default: main)
- *   --no-install                skip the clean npm install
- *   --no-build                  skip `npm run build`
- *   --no-test                   skip the test suites
- *   --dry-run                   print the planned changes, write nothing
- *   -h, --help                  show this help
+ *   --min <version>              oldest supported DSH version (default: current floor)
+ *   --cordis <range|version>     override the cordis peer range (bare version -> >=x.y.0 <x+1.0.0)
+ *   --pi-ai <range>              override the @earendil-works/pi-ai dependency range
+ *   --plugin-version <version>   override the derived plugin version
+ *   --branch <name>              branch recorded in the release ledger (default: main)
+ *   --no-install                 skip the clean npm install
+ *   --no-build                   skip `npm run build`
+ *   --no-test                    skip the test suites
+ *   --dry-run                    print the planned changes, write nothing
+ *   -h, --help                   show this help
  *
  * Notes:
  *   - `npm test` cannot be used on this machine (node:test child spawn -> EPERM),
@@ -50,26 +64,87 @@ export const DSH_PEER_PACKAGES = [
 export const CORDIS_PACKAGE = '@deepseek-ai/cordis'
 export const PI_AI_PACKAGE = '@earendil-works/pi-ai'
 
+/** Default cordis peer range: every 4.x line the plugin was written against. */
+export const DEFAULT_CORDIS_RANGE = '>=4.1.0 <5.0.0'
+/** Default pi-ai range: the plugin does not import pi-ai at runtime. */
+export const DEFAULT_PI_AI_RANGE = '^1.3.0'
+
 const DSH_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/
 
 /**
- * `0.2.2-rc.3` -> `0.2.2-rc.3`; throws on anything that is not a DSH version.
+ * `0.2.2-rc.3` -> `0.2.2`; throws on anything that is not a DSH version.
  *
- * The plugin version IS the DSH version. The harness refuses a plugin whose
- * `@deepseek-ai/dsh-*` peers do not match the running runtime, and it keys
- * plugin identity (and its version exemptions) by `name@version` — so one
- * plugin build serves exactly one DSH build, and its version has to say which
- * one. A plugin version derived from the DSH version keeps the two in lockstep
- * instead of letting two different builds share `0.2.2`.
+ * The plugin version is its own line, decoupled from the harness build: one
+ * plugin release serves a whole range of harness builds, so the version can
+ * no longer be the DSH version itself. The harness keys plugin identity (and
+ * its version exemptions) by `name@version`; it never requires the plugin
+ * version to equal the harness version.
  *
- * @param {string} dshVersion - the exact DSH version this build targets.
- * @returns {string} the plugin version for that DSH build.
+ * @param {string} dshVersion - the newest harness version this build supports.
+ * @returns {string} the plugin version for that harness line.
  */
 export function derivePluginVersion(dshVersion) {
   if (!DSH_VERSION_RE.test(dshVersion)) {
-    throw new Error(`not a DSH version: "${dshVersion}" (expected e.g. 0.2.2-rc.3)`)
+    throw new Error(`not a DSH version: "${dshVersion}" (expected e.g. 0.3.0-rc.2)`)
   }
-  return dshVersion
+  return dshVersion.split('-')[0]
+}
+
+/**
+ * The next minor line above a harness version.
+ *
+ * `0.3.0-rc.2` -> `0.4.0`; `0.2.3-alpha.4` -> `0.3.0`. The upper bound of the
+ * supported range is this value, so the range admits every prerelease and
+ * patch build of the newest verified line while refusing the next major line
+ * that has not been verified yet.
+ *
+ * @param {string} dshVersion - the newest verified harness version.
+ * @returns {string} the exclusive upper bound of the supported range.
+ */
+export function nextMinorBoundary(dshVersion) {
+  if (!DSH_VERSION_RE.test(dshVersion)) {
+    throw new Error(`not a DSH version: "${dshVersion}" (expected e.g. 0.3.0-rc.2)`)
+  }
+  const [major, minor] = dshVersion.split('-')[0].split('.').map((part) => Number.parseInt(part, 10))
+  return `${major}.${minor + 1}.0`
+}
+
+/**
+ * The exclusive upper bound of the supported range.
+ *
+ * `0.3.0-rc.2` -> `0.4.0-0`; `0.2.3-alpha.4` -> `0.3.0-0`. The `-0` suffix is
+ * the semver idiom for "everything before the next minor line": without it a
+ * range ending in `<0.4.0` would also admit `0.4.0-rc.1` and friends, because
+ * the harness evaluates the range with `includePrerelease: true`.
+ *
+ * @param {string} dshVersion - the newest verified harness version.
+ * @returns {string} the exclusive upper bound of the supported range.
+ */
+export function rangeCeiling(dshVersion) {
+  return `${nextMinorBoundary(dshVersion)}-0`
+}
+
+/**
+ * The `engines.dsh` range for a floor and a ceiling.
+ *
+ * @param {string} floor - the oldest supported harness version.
+ * @param {string} ceiling - the exclusive upper bound.
+ * @returns {string} the semantic version range.
+ */
+export function dshRange(floor, ceiling) {
+  return `>=${floor} <${ceiling}`
+}
+
+/**
+ * The floor of an existing `engines.dsh` range.
+ *
+ * @param {string|undefined} range - the current range, if any.
+ * @returns {string|undefined} the floor version, if the range states one.
+ */
+export function rangeFloor(range) {
+  if (typeof range !== 'string') return undefined
+  const match = />=\s*(\S+)/.exec(range)
+  return match?.[1]
 }
 
 /** `0.2.2-rc.3` -> `0.2.2--rc.3` (shields.io badge encoding). */
@@ -77,94 +152,149 @@ export function badgeVersion(dshVersion) {
   return dshVersion.replace(/-/g, '--')
 }
 
-/** Rewrite the version strings that the README keeps in sync. */
-export function rewriteReadme(text, dshVersion) {
+/**
+ * Rewrite the version strings that the README keeps in sync.
+ *
+ * @param {string} text - the current README content.
+ * @param {{ dshRange: string, pluginVersion: string, newestVersion: string }} target -
+ *   the supported range, this release's plugin version, and the newest verified
+ *   harness build (the badge shows the build, the range belongs in the text).
+ * @returns {string} the updated README content.
+ */
+export function rewriteReadme(text, { dshRange, pluginVersion, newestVersion }) {
   let out = text
   // shields.io badge: keep the trailing colour suffix (`-blueviolet`).
   out = out.replace(
     /DeepSeek%20Harness-\d+\.\d+\.\d+(?:--[0-9A-Za-z.]+)?/,
-    `DeepSeek%20Harness-${badgeVersion(dshVersion)}`,
+    `DeepSeek%20Harness-${badgeVersion(newestVersion)}`,
   )
   // Prerequisites bullet: "- **DeepSeek Harness** `x` ..." plus its indented
   // continuation lines.
   out = out.replace(
     /- \*\*DeepSeek Harness\*\* `[^`]+`[^\n]*(?:\n[ \t]+[^\n]*)*/,
     [
-      `- **DeepSeek Harness** \`${dshVersion}\` (this build targets exactly this`,
-      '  harness version — the harness refuses a plugin whose declared DSH',
+      `- **DeepSeek Harness** \`${dshRange}\` (the harness accepts a version`,
+      '  range here — the harness refuses a plugin whose declared DSH',
       '  requirement does not match the running runtime; see',
-      '  [Versions](#versions) for the build that matches yours)',
+      '  [Versions](#versions) for the releases and the range they cover)',
     ].join('\n'),
   )
   // Harness compatibility: "This plugin targets **DeepSeek Harness `x`**."
   out = out.replace(
     /targets \*\*DeepSeek Harness `[^`]+`\*\*/,
-    `targets **DeepSeek Harness \`${dshVersion}\`**`,
+    `targets **DeepSeek Harness \`${dshRange}\`**`,
   )
-  // The install command pins the tag of the build this README belongs to.
+  // The install command pins the tag of the plugin release this README belongs to.
   out = out.replace(
     /(dsh plugin --profile \S+ add "https:\/\/github\.com\/[^"]+?#)v[^"]+(")/g,
-    `$1v${dshVersion}$2`,
+    `$1v${pluginVersion}$2`,
   )
   return out
 }
 
-/** Rewrite `DSH `<version>`` references in source/test doc comments. */
+/**
+ * Rewrite `DSH `<version>`` references in source/test doc comments.
+ *
+ * A reference that already states a range (`>=0.2.2-rc.3 <0.4.0`) is left
+ * alone: it describes the whole supported window, not one build.
+ *
+ * @param {string} text - the file content.
+ * @param {string} dshVersion - the newest verified harness version.
+ * @returns {string} the updated content.
+ */
 export function rewriteDocVersions(text, dshVersion) {
-  return text.replace(/\bDSH `[^`\n]+`/g, `DSH \`${dshVersion}\``)
+  return text.replace(/\bDSH `([^`<>=]+)`/g, (match, version) => {
+    if (!DSH_VERSION_RE.test(version.trim())) return match
+    return `DSH \`${dshVersion}\``
+  })
 }
 
 const MATRIX_HEADER = [
-  '| DSH version | Plugin version | Git tag | Branch |',
+  '| Plugin version | Supported DSH range | Git tag | Branch |',
   '| --- | --- | --- | --- |',
 ]
 
 /**
- * Build one row of the version matrix.
+ * Build one row of the release ledger.
  *
- * @param {{ dshVersion: string, pluginVersion: string, branch: string, tag?: string }} entry
+ * @param {{ pluginVersion: string, dshRange: string, branch: string, tag?: string }} entry
  * @returns {string} the markdown table row.
  */
-export function versionMatrixRow({ dshVersion, pluginVersion, branch, tag = `v${pluginVersion}` }) {
-  return `| \`${dshVersion}\` | \`${pluginVersion}\` | \`${tag}\` | \`${branch}\` |`
+export function versionMatrixRow({ pluginVersion, dshRange, branch, tag = `v${pluginVersion}` }) {
+  return `| \`${pluginVersion}\` | \`${dshRange}\` | \`${tag}\` | \`${branch}\` |`
 }
 
 /**
- * Insert or update this build's row in the version matrix.
+ * Insert or update this release's row in the release ledger.
  *
- * The matrix is the release ledger: one row per DeepSeek Harness build, so a
- * user can pick the plugin build that matches their harness. Rows are kept in
- * descending DSH-version order.
+ * The ledger is the release list: one row per plugin release, naming the
+ * harness range that release covers. Rows are kept in descending
+ * plugin-version order.
  *
  * @param {string} text - the current docs/VERSIONS.md content.
- * @param {{ dshVersion: string, pluginVersion: string, branch: string, tag?: string }} entry
+ * @param {{ pluginVersion: string, dshRange: string, branch: string, tag?: string }} entry
  * @returns {string} the updated markdown.
  */
 export function rewriteVersionsMatrix(text, entry) {
   const row = versionMatrixRow(entry)
   const lines = text.split('\n')
-  const headerIndex = lines.findIndex((line) => line.startsWith('| DSH version |'))
+  const headerIndex = lines.findIndex(
+    (line) => line.startsWith('| Plugin version |') || line.startsWith('| DSH version |'),
+  )
   if (headerIndex === -1) {
     const table = [...MATRIX_HEADER, row].join('\n')
     return `${text.replace(/\s*$/, '')}\n\n${table}\n`
   }
+  const legacy = lines[headerIndex].startsWith('| DSH version |')
   const endIndex = (() => {
     let index = headerIndex + 2
     while (index < lines.length && lines[index].startsWith('|')) index += 1
     return index
   })()
-  const rows = lines.slice(headerIndex + 2, endIndex)
-  const kept = rows.filter((line) => !line.includes(`\`${entry.dshVersion}\``))
-  const all = [...kept, row].sort((a, b) => compareVersions(b, a))
-  return [...lines.slice(0, headerIndex + 2), ...all, ...lines.slice(endIndex)].join('\n')
+  // A legacy row read `| DSH version | Plugin version | Git tag | Branch |`;
+  // it becomes `| Plugin version | Supported DSH range | Git tag | Branch |`,
+  // where the range of an old release is the single build it declared.
+  const migrated = lines.slice(headerIndex + 2, endIndex).map((line) => {
+    if (!legacy) return line
+    const cells = line
+      .split('|')
+      .slice(1, -1)
+      .map((cell) => cell.trim().replace(/^`|`$/g, ''))
+    if (cells.length < 4) return line
+    const [dshVersion, pluginVersion, tag, branch] = cells
+    return versionMatrixRow({
+      pluginVersion,
+      dshRange: dshVersion,
+      tag,
+      branch,
+    })
+  })
+  const kept = migrated.filter((line) => !line.includes(`\`${entry.pluginVersion}\``))
+  const all = [...kept, row].sort((a, b) => compareVersions(rowVersion(b), rowVersion(a)))
+  return [
+    ...lines.slice(0, headerIndex),
+    ...MATRIX_HEADER,
+    ...all,
+    ...lines.slice(endIndex),
+  ].join('\n')
 }
 
 /**
- * Copy the version-matrix rows from the ledger into the README table.
+ * The plugin version a ledger row names.
  *
- * `docs/VERSIONS.md` is the ledger every build appends to; the README carries
- * the same table so a reader only has to open one file. Keeping the rows in
- * one place stops the two tables from drifting apart.
+ * @param {string} row - a markdown table row.
+ * @returns {string} the plugin version, or an empty string.
+ */
+export function rowVersion(row) {
+  const match = /^\|\s*`([^`]+)`/.exec(row)
+  return match?.[1] ?? ''
+}
+
+/**
+ * Copy the release-ledger rows from the ledger into the README table.
+ *
+ * `docs/VERSIONS.md` is the ledger every release appends to; the README
+ * carries the same table so a reader only has to open one file.
  *
  * @param {string} text - the current README content.
  * @param {string} matrixText - the current docs/VERSIONS.md content.
@@ -174,14 +304,21 @@ export function rewriteReadmeMatrix(text, matrixText) {
   const rows = matrixText.split('\n').filter((line) => /^\| `\d/.test(line))
   if (rows.length === 0) return text
   const lines = text.split('\n')
-  const headerIndex = lines.findIndex((line) => line.startsWith('| DSH version |'))
+  const headerIndex = lines.findIndex(
+    (line) => line.startsWith('| Plugin version |') || line.startsWith('| DSH version |'),
+  )
   if (headerIndex === -1) return text
   const endIndex = (() => {
     let index = headerIndex + 2
     while (index < lines.length && lines[index].startsWith('|')) index += 1
     return index
   })()
-  return [...lines.slice(0, headerIndex + 2), ...rows, ...lines.slice(endIndex)].join('\n')
+  return [
+    ...lines.slice(0, headerIndex),
+    ...MATRIX_HEADER,
+    ...rows,
+    ...lines.slice(endIndex),
+  ].join('\n')
 }
 
 /** Compare two dotted versions, treating a prerelease as older than its release. */
@@ -225,6 +362,7 @@ function parseArgs(argv) {
     else if (arg === '--no-install') args.install = false
     else if (arg === '--no-build') args.build = false
     else if (arg === '--no-test') args.test = false
+    else if (arg === '--min') args.min = argv[(i += 1)]
     else if (arg === '--cordis') args.cordis = argv[(i += 1)]
     else if (arg === '--pi-ai') args.piAi = argv[(i += 1)]
     else if (arg === '--plugin-version') args.pluginVersion = argv[(i += 1)]
@@ -239,13 +377,14 @@ function parseArgs(argv) {
 function printHelp() {
   console.log(`Usage: npm run sync-dsh -- <dsh-version> [options]
 
-  <dsh-version>                e.g. 0.2.2-rc.3
+  <dsh-version>                e.g. 0.3.0-rc.2 (the newest verified harness build)
 
 Options:
+  --min <version>              oldest supported harness version (default: current floor)
   --cordis <range|version>     override the cordis peer range
   --pi-ai <range>              override the @earendil-works/pi-ai range
-  --plugin-version <version>   override the plugin version (default: the DSH version)
-  --branch <name>              branch recorded in the version matrix (default: main)
+  --plugin-version <version>   override the plugin version (default: the harness line)
+  --branch <name>              branch recorded in the release ledger (default: main)
   --no-install                 skip the clean npm install
   --no-build                   skip npm run build
   --no-test                    skip the test suites
@@ -255,7 +394,11 @@ Options:
 
 function normalizeCordis(value) {
   if (!value) return value
-  return /^\d+\.\d+\.\d+$/.test(value) ? `~${value}` : value
+  if (/^\d+\.\d+\.\d+$/.test(value)) {
+    const [major, minor] = value.split('.').map((part) => Number.parseInt(part, 10))
+    return `>=${major}.${minor}.0 <${major}.${minor + 1}.0`
+  }
+  return value
 }
 
 async function fetchRegistryMeta(pkg, version) {
@@ -366,27 +509,34 @@ async function main() {
   }
 
   const dshVersion = args.positional[0]
-  const pluginVersion = args.pluginVersion ?? derivePluginVersion(dshVersion)
   if (!DSH_VERSION_RE.test(dshVersion)) fail(`not a DSH version: "${dshVersion}"`)
 
   const pkgPath = path.join(ROOT, 'package.json')
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
 
+  // The floor is the oldest harness build the plugin still supports: the
+  // explicit `--min`, otherwise the floor of the current range, otherwise the
+  // version passed on the command line.
+  const currentFloor = rangeFloor(pkg.engines?.dsh)
+  const floor = args.min ?? currentFloor ?? dshVersion
+  if (!DSH_VERSION_RE.test(floor)) fail(`not a DSH version: "${floor}"`)
+  if (compareVersions(floor, dshVersion) > 0) {
+    fail(`the floor "${floor}" is newer than the verified build "${dshVersion}"`)
+  }
+  const ceiling = rangeCeiling(dshVersion)
+  const range = dshRange(floor, ceiling)
+  const pluginVersion = args.pluginVersion ?? derivePluginVersion(dshVersion)
+
   console.log(`\nResolving DeepSeek Harness ${dshVersion} on the npm registry...`)
   const dshLlm = await fetchRegistryMeta('@deepseek-ai/dsh-llm', dshVersion)
-  const piAiPackage = await fetchRegistryMeta('@deepseek-ai/dsh-llm-pi-ai', dshVersion)
   await fetchRegistryMeta('@deepseek-ai/dsh-host-webserver', dshVersion)
   await fetchRegistryMeta('@deepseek-ai/dsh-launch-environment', dshVersion)
 
-  const cordisRange =
-    normalizeCordis(args.cordis) ??
-    dshLlm.peerDependencies?.[CORDIS_PACKAGE] ??
-    fail('dsh-llm does not declare a @deepseek-ai/cordis peer range; pass --cordis')
-  const piAiRange =
-    args.piAi ??
-    piAiPackage.dependencies?.[PI_AI_PACKAGE] ??
-    piAiPackage.peerDependencies?.[PI_AI_PACKAGE] ??
-    fail('dsh-llm-pi-ai does not declare @earendil-works/pi-ai; pass --pi-ai')
+  const cordisRange = normalizeCordis(args.cordis) ?? DEFAULT_CORDIS_RANGE
+  const piAiRange = args.piAi ?? DEFAULT_PI_AI_RANGE
+  // The registry's own cordis peer range is reported for information only:
+  // the plugin supports every cordis 4.x line it was written against.
+  const hostCordisRange = dshLlm.peerDependencies?.[CORDIS_PACKAGE] ?? '(none)'
 
   const changes = []
   const note = (label, before, after) => {
@@ -396,12 +546,12 @@ async function main() {
   note('version', pkg.version, pluginVersion)
   pkg.version = pluginVersion
   // The harness checks `engines.dsh` first and ignores the peers when it is
-  // present, so this is the single statement of "which harness build am I".
-  note('engines.dsh', pkg.engines?.dsh, dshVersion)
-  pkg.engines = { ...pkg.engines, dsh: dshVersion }
+  // present, so this is the single statement of "which harness builds am I".
+  note('engines.dsh', pkg.engines?.dsh, range)
+  pkg.engines = { ...pkg.engines, dsh: range }
   for (const name of DSH_PEER_PACKAGES) {
-    note(`peer ${name}`, pkg.peerDependencies?.[name], dshVersion)
-    pkg.peerDependencies[name] = dshVersion
+    note(`peer ${name}`, pkg.peerDependencies?.[name], range)
+    pkg.peerDependencies[name] = range
   }
   note(`peer ${CORDIS_PACKAGE}`, pkg.peerDependencies?.[CORDIS_PACKAGE], cordisRange)
   pkg.peerDependencies[CORDIS_PACKAGE] = cordisRange
@@ -426,15 +576,19 @@ async function main() {
   const nextMatrix = matrixText === null
     ? null
     : rewriteVersionsMatrix(matrixText, {
-      dshVersion,
       pluginVersion,
+      dshRange: range,
       branch: args.branch ?? 'main',
     })
   if (nextMatrix !== null) addWrite(matrixPath, nextMatrix)
   addWrite(
     readmePath,
     rewriteReadmeMatrix(
-      rewriteReadme(fs.readFileSync(readmePath, 'utf8'), dshVersion),
+      rewriteReadme(fs.readFileSync(readmePath, 'utf8'), {
+        dshRange: range,
+        pluginVersion,
+        newestVersion: dshVersion,
+      }),
       nextMatrix ?? '',
     ),
   )
@@ -445,6 +599,9 @@ async function main() {
   }
 
   console.log(`\nDeepSeek Harness ${dshVersion} compatibility plan`)
+  console.log(`  supported DSH range: ${range}`)
+  console.log(`  plugin version:      ${pluginVersion}`)
+  console.log(`  host cordis peer:    ${hostCordisRange} (plugin declares ${cordisRange})`)
   if (changes.length === 0 && fileWrites.length === 0) {
     console.log('  (already in sync — nothing to change)')
   } else {
@@ -475,12 +632,12 @@ async function main() {
   }
 
   console.log(`
-Done: plugin ${pkg.version} now targets DeepSeek Harness ${dshVersion}.
+Done: plugin ${pkg.version} now supports DeepSeek Harness ${range}.
 
 Next:
   git add -A
-  git commit -m "chore: support DeepSeek Harness ${dshVersion}"
-  git tag -a v${pkg.version} -m "DeepSeek Harness ${dshVersion}"
+  git commit -m "chore: support DeepSeek Harness ${range}"
+  git tag -a v${pkg.version} -m "DeepSeek Harness ${range}"
   git push origin ${args.branch ?? 'main'} --tags
 
 Then fully quit and restart DSH so the new lib/ bundle is loaded.`)
