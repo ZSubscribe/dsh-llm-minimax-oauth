@@ -15,13 +15,14 @@ DeepSeek Harness installation.
 
 | Plugin version | Supported DSH range | Git tag | Branch |
 | --- | --- | --- | --- |
+| `0.3.1` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.1` | `main` |
 | `0.3.0` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.0` | `main` |
 | `0.2.2-rc.3` | `0.2.2-rc.3` | `v0.2.2-rc.3` | `main` |
 | `0.2.2-rc.1` | `0.2.2-rc.1` | `v0.2.2-rc.1` | `release/dsh-0.2.2-rc.1` |
 
-The two older rows are releases that pinned a single harness build each; the
-current row is the first range-based release and covers every harness build
-from `0.2.2-rc.3` up to (but excluding) `0.4.0` — including the prerelease
+The two oldest rows are releases that pinned a single harness build each; the
+newer rows are range-based releases and cover every harness build from
+`0.2.2-rc.3` up to (but excluding) `0.4.0` — including the prerelease
 lines `0.2.2-rc.4/rc.5`, `0.2.3-alpha.*` and `0.3.0-alpha/rc.*`.
 
 ## Installing a specific release
@@ -73,7 +74,7 @@ build in the range.
 A new harness build therefore means a range bump of this plugin, not a fork:
 
 ```bash
-npm run sync-dsh -- 0.3.0-rc.2
+npm run sync-dsh -- 0.3.0-rc.3
 ```
 
 That command updates the version, the `engines.dsh` range, the peer ranges,

@@ -1,7 +1,7 @@
 # dsh-llm-minimax-oauth
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.2-blueviolet)](https://github.com/deepseek-ai/deepseek-harness)
+[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.3-blueviolet)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node](https://img.shields.io/badge/node-%5E22.19%20%7C%20%3E%3D24-green)](https://nodejs.org)
 [![OAuth](https://img.shields.io/badge/OAuth-2.0%20PKCE-blue)](https://datatracker.ietf.org/doc/html/rfc8628)
 [![Platform](https://img.shields.io/badge/MiniMax-Global%20%7C%20CN-orange)](https://platform.minimax.io)
@@ -80,6 +80,7 @@ installation), then take a release whose range covers it:
 
 | Plugin version | Supported DSH range | Git tag | Branch |
 | --- | --- | --- | --- |
+| `0.3.1` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.1` | `main` |
 | `0.3.0` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.0` | `main` |
 | `0.2.2-rc.3` | `0.2.2-rc.3` | `v0.2.2-rc.3` | `main` |
 | `0.2.2-rc.1` | `0.2.2-rc.1` | `v0.2.2-rc.1` | `release/dsh-0.2.2-rc.1` |
@@ -87,7 +88,7 @@ installation), then take a release whose range covers it:
 Install the matching release by pinning its tag:
 
 ```sh
-dsh plugin --profile web add "https://github.com/ZSubscribe/dsh-llm-minimax-oauth.git#v0.3.0"
+dsh plugin --profile web add "https://github.com/ZSubscribe/dsh-llm-minimax-oauth.git#v0.3.1"
 ```
 
 The full matrix, including older builds, lives in
@@ -392,13 +393,13 @@ by hand, bump everything with one command:
 
 ```bash
 # preview only
-npm run sync-dsh -- 0.3.0-rc.2 --dry-run
+npm run sync-dsh -- 0.3.0-rc.3 --dry-run
 
 # update + clean install + rebuild + run all suites
-npm run sync-dsh -- 0.3.0-rc.2
+npm run sync-dsh -- 0.3.0-rc.3
 
 # keep the current floor, extend the ceiling
-npm run sync-dsh -- 0.3.0-rc.2 --min 0.2.2-rc.3
+npm run sync-dsh -- 0.3.0-rc.3 --min 0.2.2-rc.3
 ```
 
 The script ([`scripts/sync-dsh-versions.mjs`](scripts/sync-dsh-versions.mjs))
