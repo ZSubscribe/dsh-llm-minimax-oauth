@@ -1,7 +1,7 @@
 {
   "name": "dsh-llm-minimax-oauth",
   "description": "DeepSeek Harness plugin: MiniMax OAuth (Coding Plan) via browser login",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": false,
   "type": "module",
   "packageManager": "pnpm@11.7.0",
