@@ -75,7 +75,7 @@ build in the range.
 A new harness build therefore means a range bump of this plugin, not a fork:
 
 ```bash
-npm run sync-dsh -- 0.3.0-rc.3
+npm run sync-dsh -- 0.3.0-rc.4
 ```
 
 That command updates the version, the `engines.dsh` range, the peer ranges,

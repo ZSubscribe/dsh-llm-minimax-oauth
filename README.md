@@ -394,13 +394,13 @@ by hand, bump everything with one command:
 
 ```bash
 # preview only
-npm run sync-dsh -- 0.3.0-rc.3 --dry-run
+npm run sync-dsh -- 0.3.0-rc.4 --dry-run
 
 # update + clean install + rebuild + run all suites
-npm run sync-dsh -- 0.3.0-rc.3
+npm run sync-dsh -- 0.3.0-rc.4
 
 # keep the current floor, extend the ceiling
-npm run sync-dsh -- 0.3.0-rc.3 --min 0.2.2-rc.3
+npm run sync-dsh -- 0.3.0-rc.4 --min 0.2.2-rc.3
 ```
 
 The script ([`scripts/sync-dsh-versions.mjs`](scripts/sync-dsh-versions.mjs))
