@@ -15,6 +15,7 @@ DeepSeek Harness installation.
 
 | Plugin version | Supported DSH range | Git tag | Branch |
 | --- | --- | --- | --- |
+| `0.3.4` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.4` | `main` |
 | `0.3.3` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.3` | `main` |
 | `0.3.2` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.2` | `main` |
 | `0.3.1` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.1` | `main` |

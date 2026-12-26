@@ -80,6 +80,7 @@ installation), then take a release whose range covers it:
 
 | Plugin version | Supported DSH range | Git tag | Branch |
 | --- | --- | --- | --- |
+| `0.3.4` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.4` | `main` |
 | `0.3.3` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.3` | `main` |
 | `0.3.2` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.2` | `main` |
 | `0.3.1` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.1` | `main` |
@@ -90,7 +91,7 @@ installation), then take a release whose range covers it:
 Install the matching release by pinning its tag:
 
 ```sh
-dsh plugin --profile web add "https://github.com/ZSubscribe/dsh-llm-minimax-oauth.git#v0.3.3"
+dsh plugin --profile web add "https://github.com/ZSubscribe/dsh-llm-minimax-oauth.git#v0.3.4"
 ```
 
 The full matrix, including older builds, lives in
