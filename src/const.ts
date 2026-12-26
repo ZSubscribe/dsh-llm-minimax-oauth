@@ -36,6 +36,37 @@ export const MINIMAX_OAUTH_POLL_INTERVAL_MS = 2000
 export const MINIMAX_OAUTH_HTTP_TIMEOUT_SECONDS = 15
 
 /**
+ * How long MiniMax's rate limiter usually needs before it admits requests
+ * again.
+ *
+ * MiniMax documents the Token/M Plan rate limit (RPM and TPM) as recovering
+ * "usually after about one minute", and it is a *rate* limit: the plan quota
+ * (the 5-hour and weekly windows shown in the console) stays untouched. A
+ * request that trips the limiter therefore succeeds when it is repeated
+ * after this pause, which is what the adapter reports as the
+ * provider-requested retry delay.
+ */
+export const MINIMAX_RATE_LIMIT_RECOVERY_MS = 60_000
+
+/**
+ * MiniMax's own error code for "the Token Plan rate limit was reached".
+ *
+ * The provider states it in the error body as `(2062)`. It is a rate limit,
+ * not quota exhaustion, so the adapter maps it onto `RATE_LIMIT` and retries
+ * after a pause.
+ */
+export const MINIMAX_ERROR_CODE_RATE_LIMIT = 2062
+
+/**
+ * MiniMax's own error code for "the Token Plan usage limit was reached".
+ *
+ * The provider states it in the error body as `(2067)`. Unlike 2062 this one
+ * *is* quota exhaustion — the 5-hour or weekly window is spent — so the
+ * adapter maps it onto `QUOTA` and does not retry it.
+ */
+export const MINIMAX_ERROR_CODE_USAGE_LIMIT = 2067
+
+/**
  * Env var carrying the serialized OAuth access token that the
  * `MiniMaxAdapter` reads at request time.
  *

@@ -200,7 +200,7 @@ test('adapter: tool arguments delivered only in the start event are not lost', a
   assert.equal(blocks[0].block.arguments, '{"city":"Jakarta"}')
 })
 
-test('adapter: malformed tool arguments are rejected with a built-in code', async () => {
+test('adapter: tool arguments that are cut short are closed up and the call is delivered', async () => {
   stubProvider([
     messageStart('msg-bad-args'),
     sseEvent('content_block_start', {
@@ -212,6 +212,66 @@ test('adapter: malformed tool arguments are rejected with a built-in code', asyn
       type: 'content_block_delta',
       index: 0,
       delta: { type: 'input_json_delta', partial_json: '{"city":' },
+    }),
+    sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }),
+    messageStop(),
+  ])
+  try {
+    const collected = []
+    for await (const chunk of makeAdapter().stream({
+      provider: MINIMAX_PROVIDER_ID,
+      model: 'MiniMax-M3',
+      messages: [],
+    })) {
+      collected.push(chunk)
+    }
+    const blocks = collected.filter((chunk) => chunk.type === 'block-end')
+    assert.equal(blocks.length, 1)
+    assert.equal(blocks[0].block.type, 'tool-call')
+    // The cut-short member is dropped and the call is still delivered, so the
+    // tool reports the missing argument instead of the turn ending.
+    assert.equal(blocks[0].block.arguments, '{}')
+    const finish = collected.find((chunk) => chunk.type === 'finish')
+    assert.equal(finish.reason.kind, 'stop')
+  } finally {
+    clearProvider()
+  }
+})
+
+test('adapter: tool arguments that are cut mid-value keep the finished members', async () => {
+  const collected = await streamOver([
+    messageStart('msg-cut-args'),
+    sseEvent('content_block_start', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_cut', name: 'read_files', input: {} },
+    }),
+    sseEvent('content_block_delta', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'input_json_delta', partial_json: '{"path":"src/adapter.ts","limit":' },
+    }),
+    sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }),
+    messageDelta('tool_use'),
+    messageStop(),
+  ])
+  const blocks = collected.filter((chunk) => chunk.type === 'block-end')
+  assert.equal(blocks[0].block.type, 'tool-call')
+  assert.deepEqual(JSON.parse(blocks[0].block.arguments), { path: 'src/adapter.ts' })
+})
+
+test('adapter: tool arguments that are not JSON at all are rejected with a built-in code', async () => {
+  stubProvider([
+    messageStart('msg-bad-args'),
+    sseEvent('content_block_start', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_bad', name: 'get_weather', input: 'not json at all' },
+    }),
+    sseEvent('content_block_delta', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'input_json_delta', partial_json: 'not json at all' },
     }),
     sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }),
     messageStop(),
@@ -236,6 +296,50 @@ test('adapter: malformed tool arguments are rejected with a built-in code', asyn
   } finally {
     clearProvider()
   }
+})
+
+test('adapter: tool arguments that are not JSON fall back to the start input', async () => {
+  const collected = await streamOver([
+    messageStart('msg-garbage-args'),
+    sseEvent('content_block_start', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_garbage', name: 'read_files', input: { path: 'a.txt' } },
+    }),
+    sseEvent('content_block_delta', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'input_json_delta', partial_json: 'not json at all' },
+    }),
+    sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }),
+    messageDelta('tool_use'),
+    messageStop(),
+  ])
+  const blocks = collected.filter((chunk) => chunk.type === 'block-end')
+  assert.equal(blocks[0].block.type, 'tool-call')
+  assert.deepEqual(JSON.parse(blocks[0].block.arguments), { path: 'a.txt' })
+})
+
+test('adapter: a complete argument object wins over an empty placeholder', async () => {
+  const collected = await streamOver([
+    messageStart('msg-start-input'),
+    sseEvent('content_block_start', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_start', name: 'read_files', input: { path: 'a.txt' } },
+    }),
+    sseEvent('content_block_delta', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'input_json_delta', partial_json: '{"path":' },
+    }),
+    sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }),
+    messageDelta('tool_use'),
+    messageStop(),
+  ])
+  const blocks = collected.filter((chunk) => chunk.type === 'block-end')
+  assert.equal(blocks[0].block.type, 'tool-call')
+  assert.deepEqual(JSON.parse(blocks[0].block.arguments), { path: 'a.txt' })
 })
 
 test('adapter: provider error types map onto retryable built-in codes', async () => {

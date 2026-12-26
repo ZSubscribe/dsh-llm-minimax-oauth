@@ -50,6 +50,9 @@ export type {
   SerializedToken,
 } from './adapter.ts'
 
+export { normalizeToolArguments, parsePartialJson } from './tool-arguments.ts'
+export type { ToolArguments } from './tool-arguments.ts'
+
 /**
  * Brand constructors for the harness message vocabulary.
  *

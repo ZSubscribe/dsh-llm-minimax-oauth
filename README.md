@@ -311,6 +311,18 @@ active: `minimax-portal` → `account.minimax.io`,
 the OAuth handshake succeeded, but the model endpoint returned 429. Wait for
 quota reset or upgrade the plan on MiniMax's Token Plan page.
 
+**A run fails with "MiniMax rate limit reached (HTTP 429 ... (2062))" while
+the plan still shows quota.** This is the *rate* limit, not the *quota*
+limit: MiniMax throttles requests per minute (and tokens per minute), which
+is a separate dimension from the 5-hour and weekly plan windows, so unused
+quota does not prevent it. An agent loop that resends the full context every
+turn, several concurrent sessions, or background title generation are the
+usual causes, and the limit usually clears about a minute later. The adapter
+classifies it as `RATE_LIMIT`, asks the host to wait a minute, and retries
+with a backoff ladder that spans that window; `2067` (usage limit) is
+classified as `QUOTA` and is not retried, because there the plan window is
+spent.
+
 **`MiniMax OAuth refresh failed: invalid_grant`.** The stored refresh token
 was revoked or expired (server-side policy). Run `dsh-minimax-login
 --logout` (add `--provider minimax-portal-cn` for the CN region) and
@@ -321,6 +333,17 @@ not finish authorization within the device-code lifetime (default ~10 min).
 The background poll records this for the Settings panel and stays alive —
 the DSH host no longer crashes when a login is left pending. Re-run the
 login flow.
+
+**A run ends with `MiniMax returned invalid JSON arguments for tool "..."`.**
+The provider ended the turn in the middle of a tool call — an output cap was
+reached, or a stream frame was dropped — so the argument text arrived
+truncated. The adapter closes such a fragment up and hands the call to the
+tool anyway: the members that were delivered survive, the member that was cut
+short is dropped, and the tool reports the argument it is missing. The turn
+no longer ends on a half-written call. If the argument text is not JSON at
+all and the provider's start event carries no usable arguments, the call is
+still refused with `MALFORMED_RESPONSE`; that message also reports how many
+stream payloads could not be parsed, which points at a dropped frame.
 
 **`dsh plugin add` fails with `prepare script denied`.** pnpm ≥10 refuses to
 run install scripts by default. Edit the profile's `pnpm-workspace.yaml`

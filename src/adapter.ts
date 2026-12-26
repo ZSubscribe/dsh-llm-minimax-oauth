@@ -37,6 +37,7 @@ import {
   IMAGE_OFFLOAD_REQUIRED_CODE,
   LlmAdapter,
   LlmError,
+  ProviderRequestId,
   ReasoningEffortId,
   ToolCallId,
   offloadedImageText,
@@ -69,8 +70,12 @@ import {
   MINIMAX_OAUTH_HTTP_TIMEOUT_SECONDS,
   MINIMAX_ANTHROPIC_VERSION,
   MINIMAX_REASONING_EFFORTS,
+  MINIMAX_ERROR_CODE_RATE_LIMIT,
+  MINIMAX_ERROR_CODE_USAGE_LIMIT,
+  MINIMAX_RATE_LIMIT_RECOVERY_MS,
 } from './const.ts'
 import { FileCredentialStore, MiniMaxOAuthError } from './store.ts'
+import { normalizeToolArguments } from './tool-arguments.ts'
 
 /** Serialized token envelope written to the inference env var. */
 export interface SerializedToken {
@@ -851,6 +856,7 @@ export type MiniMaxFailureCode =
   | 'INVALID_RESPONSE'
   | 'MALFORMED_RESPONSE'
   | 'MISSING_CREDENTIAL'
+  | 'QUOTA'
   | 'RATE_LIMIT'
   | 'SERVER'
   | 'STREAM_CLOSED'
@@ -882,6 +888,188 @@ function classifyStreamError(errorType: string | undefined): MiniMaxFailureCode 
       return 'UNKNOWN_MODEL'
     default:
       return 'TRANSPORT'
+  }
+}
+
+/**
+ * The error envelope MiniMax sends with a rejected request.
+ *
+ * The provider answers a failed request with `{"type":"error","error":{"type":
+ * "...","message":"...","code":2062}}` and, for the plan errors, states its
+ * own numeric code in parentheses inside the message as well.
+ */
+interface MiniMaxErrorEnvelope {
+  type?: string
+  error?: {
+    type?: string
+    message?: string
+    code?: number | string
+  }
+  request_id?: string
+}
+
+/** One classified provider failure, ready to be raised as an `LlmError`. */
+interface MiniMaxHttpFailure {
+  /** The harness failure code the provider error maps onto. */
+  code: MiniMaxFailureCode
+  /** Human-readable summary that names the cause and the next action. */
+  message: string
+  /** Provider-requested delay in milliseconds, when one is known. */
+  providerRetryAfterMs?: number
+  /** Provider-issued request id, kept for diagnostics. */
+  requestId?: string
+}
+
+/**
+ * Parse the provider's error envelope.
+ *
+ * A body that is not JSON (an HTML proxy error page, an empty body) carries
+ * no provider detail, so the caller falls back to the raw text.
+ * @param text - the raw response body.
+ * @returns the parsed envelope, or `undefined` when the body is not JSON.
+ */
+function parseMiniMaxErrorBody(text: string): MiniMaxErrorEnvelope | undefined {
+  if (text.trim().length === 0) return undefined
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    return parsed as MiniMaxErrorEnvelope
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Read the provider's own numeric error code.
+ *
+ * MiniMax sends it as a number, but the same code also appears as text in the
+ * message, so a numeric string is accepted too.
+ * @param envelope - the parsed error envelope, when there was one.
+ * @returns the numeric provider code, or `undefined` when there is none.
+ */
+function providerErrorCode(envelope: MiniMaxErrorEnvelope | undefined): number | undefined {
+  const raw = envelope?.error?.code
+  if (typeof raw === 'number' && Number.isInteger(raw)) return raw
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) return Number(raw.trim())
+  return undefined
+}
+
+/**
+ * Whether a provider error reports exhausted plan quota rather than a rate
+ * limit.
+ *
+ * The two look alike from the outside — both arrive as HTTP 429 with a
+ * `rate_limit_error` type — but they need opposite handling: a rate limit
+ * clears after a short pause, while quota stays exhausted until the plan's
+ * 5-hour or weekly window resets.
+ * @param providerCode - the provider's numeric error code, when it sent one.
+ * @param providerMessage - the provider's error message, when it sent one.
+ * @returns true when the error reports exhausted quota.
+ */
+function isUsageLimitError(providerCode: number | undefined, providerMessage: string | undefined): boolean {
+  if (providerCode === MINIMAX_ERROR_CODE_USAGE_LIMIT) return true
+  if (providerMessage === undefined) return false
+  return /(?:用量上限|额度已用尽|usage limit reached|quota exhausted)/i.test(providerMessage)
+}
+
+/**
+ * Read the provider's `Retry-After` header.
+ *
+ * The header carries either a delay in seconds or an HTTP date; both forms
+ * are accepted, and a value that is not a usable future delay is ignored so
+ * the caller falls back to the provider's documented recovery time.
+ * @param headers - the failed response's headers.
+ * @returns the requested delay in milliseconds, or `undefined` when absent.
+ */
+function retryAfterMs(headers: Headers): number | undefined {
+  const raw = headers.get('retry-after')
+  if (raw === null) return undefined
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return undefined
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed)
+    return seconds > 0 ? seconds * 1000 : undefined
+  }
+  const at = Date.parse(trimmed)
+  if (Number.isNaN(at)) return undefined
+  const delta = at - Date.now()
+  return delta > 0 ? delta : undefined
+}
+
+/**
+ * Classify a rejected MiniMax request into the harness failure vocabulary.
+ *
+ * The rate limit and the quota limit are different failures with different
+ * remedies, so the provider's own code and wording decide between them: the
+ * rate limit (2062) is retried after a pause, the exhausted usage limit
+ * (2067) is not retried at all.
+ * @param status - the HTTP status the provider returned.
+ * @param body - the raw response body.
+ * @param headers - the failed response's headers.
+ * @returns the classified failure, with its code, message, and provider facts.
+ */
+function classifyHttpFailure(status: number, body: string, headers: Headers): MiniMaxHttpFailure {
+  const envelope = parseMiniMaxErrorBody(body)
+  const providerType = envelope?.error?.type ?? envelope?.type
+  const providerMessage = envelope?.error?.message
+  const providerCode = providerErrorCode(envelope)
+  const requestId = envelope?.request_id ?? headers.get('x-request-id') ?? headers.get('request-id') ?? undefined
+  const detail = providerMessage ?? body.trim()
+  const providerNote = detail.length > 0 ? `: ${detail}` : ''
+
+  if (status === 401 || status === 403 || providerType === 'authentication_error' || providerType === 'permission_error') {
+    return {
+      code: 'AUTH',
+      message: `MiniMax rejected the credential (HTTP ${status})${providerNote}. Run \`dsh-minimax-login\` again.`,
+      ...requestId === undefined ? {} : { requestId },
+    }
+  }
+
+  if (status === 429 || providerType === 'rate_limit_error') {
+    if (isUsageLimitError(providerCode, providerMessage)) {
+      return {
+        code: 'QUOTA',
+        message: `MiniMax Token Plan usage limit reached (HTTP ${status}, provider code ${providerCode ?? 'unknown'})${providerNote}. The plan's 5-hour or weekly window is spent, so retrying sooner cannot help — wait for the window to reset or upgrade the plan.`,
+        ...requestId === undefined ? {} : { requestId },
+      }
+    }
+    const requested = retryAfterMs(headers)
+    return {
+      code: 'RATE_LIMIT',
+      message: `MiniMax rate limit reached (HTTP ${status}, provider code ${providerCode ?? MINIMAX_ERROR_CODE_RATE_LIMIT})${providerNote}. The plan quota is untouched — only the request rate was too high. The limit usually clears about a minute later, so lower concurrency, shorten the context, and retry after the pause.`,
+      providerRetryAfterMs: requested ?? MINIMAX_RATE_LIMIT_RECOVERY_MS,
+      ...requestId === undefined ? {} : { requestId },
+    }
+  }
+
+  if (status === 404 || providerType === 'not_found_error') {
+    return {
+      code: 'UNKNOWN_MODEL',
+      message: `MiniMax does not know this model (HTTP ${status})${providerNote}. Pick a model from the MiniMax catalog.`,
+      ...requestId === undefined ? {} : { requestId },
+    }
+  }
+
+  if (status === 400 || status === 422 || providerType === 'invalid_request_error') {
+    return {
+      code: 'INVALID_REQUEST',
+      message: `MiniMax rejected the request (HTTP ${status})${providerNote}.`,
+      ...requestId === undefined ? {} : { requestId },
+    }
+  }
+
+  if (status >= 500 || providerType === 'overloaded_error' || providerType === 'api_error') {
+    return {
+      code: 'SERVER',
+      message: `MiniMax reported a server error (HTTP ${status})${providerNote}.`,
+      ...requestId === undefined ? {} : { requestId },
+    }
+  }
+
+  return {
+    code: 'TRANSPORT',
+    message: `MiniMax API request failed (HTTP ${status})${providerNote}`,
+    ...requestId === undefined ? {} : { requestId },
   }
 }
 
@@ -961,27 +1149,86 @@ function serializeToolInput(input: unknown): string {
 }
 
 /**
- * Validate the accumulated tool-call arguments before the harness sees them.
+ * Pick the argument text one tool call carries.
  *
  * The harness keeps tool arguments as the raw JSON text the provider sent and
  * hands that text straight to the tool dispatcher, so an invalid JSON string
- * would arrive as an unusable call. An empty argument string is valid: it is
- * what a tool with no arguments looks like.
+ * would arrive as an unusable call. A provider can end a turn in the middle
+ * of a tool call — an output cap reached, a dropped stream frame — and the
+ * text that arrives is then a truncated JSON fragment. Ending the whole turn
+ * on such a fragment is the wrong answer: the model did ask for the tool, and
+ * the tool can report the arguments that are missing. So the fragment is
+ * closed up and the call is delivered, and the text that is not JSON at all
+ * is still refused.
+ *
  * @param name - the tool name, for the error message.
- * @param argumentsText - the accumulated raw arguments.
- * @throws an {@link LlmError} with a built-in code when the arguments are not
- *   valid JSON.
+ * @param candidates - the argument texts to choose from, best guess first.
+ * @param droppedPayloads - how many stream payloads could not be parsed, for
+ *   the error message.
+ * @returns the argument text to hand to the dispatcher.
+ * @throws an {@link LlmError} with a built-in code when no candidate is JSON.
  */
-function assertValidToolArguments(name: string, argumentsText: string): void {
-  if (argumentsText.trim() === '') return
-  try {
-    JSON.parse(argumentsText)
-  } catch (error) {
+function pickToolArguments(
+  name: string,
+  candidates: readonly string[],
+  droppedPayloads: number,
+): string {
+  const present = candidates.filter((candidate) => candidate.trim() !== '')
+  if (present.length === 0) {
+    // No arguments at all is a valid call: it is what a tool without
+    // arguments looks like.
+    return ''
+  }
+  const readable = candidates
+    .filter((candidate) => candidate.trim() !== '')
+    .map((candidate) => normalizeToolArguments(candidate))
+    .filter((candidate) => candidate !== undefined)
+  if (readable.length === 0) {
     throw new LlmError(
-      `MiniMax returned invalid JSON arguments for tool "${name}": ${(error as Error).message}`,
+      `MiniMax returned invalid JSON arguments for tool "${name}": ${describeArguments(candidates)}${describeDroppedPayloads(droppedPayloads)}`,
       'MALFORMED_RESPONSE',
     )
   }
+  // The candidate that carries more members wins, so a complete argument
+  // object beats an empty placeholder; a complete one wins a tie, so a
+  // repaired fragment only steps in when nothing better is there.
+  const best = readable.reduce((winner, candidate) => {
+    if (candidate.members !== winner.members) {
+      return candidate.members > winner.members ? candidate : winner
+    }
+    if (candidate.repaired !== winner.repaired) return candidate.repaired ? winner : candidate
+    return winner
+  })
+  // A repaired fragment is delivered as it is: the tool reports the missing
+  // members, and the model can correct itself.
+  return best.text
+}
+
+/**
+ * Describe the argument texts a failed tool call carried.
+ *
+ * @param candidates - the raw argument texts.
+ * @returns a short, readable excerpt of the text that was not JSON.
+ */
+function describeArguments(candidates: readonly string[]): string {
+  const raw = candidates.find((candidate) => candidate.trim() !== '') ?? ''
+  const excerpt = raw.slice(0, 200)
+  return excerpt.length < raw.length ? `${excerpt}…` : excerpt
+}
+
+/**
+ * Describe the stream payloads that could not be parsed.
+ *
+ * A payload that is not JSON is skipped, and a skipped payload inside a tool
+ * block is a plausible reason for the arguments to be short. The count is
+ * part of the failure message so the cause is visible in the log.
+ *
+ * @param droppedPayloads - how many payloads were skipped.
+ * @returns the sentence to append to a failure message, or an empty string.
+ */
+function describeDroppedPayloads(droppedPayloads: number): string {
+  if (droppedPayloads <= 0) return ''
+  return ` (${droppedPayloads} stream payload(s) could not be parsed and were skipped)`
 }
 
 /** One open content block under assembly. */
@@ -1157,6 +1404,18 @@ export class MiniMaxAdapter extends LlmAdapter {
     // `STREAM_CLOSED` is a retry choice of the harness but is not in that
     // default list, and a truncated MiniMax stream is exactly the case worth
     // repeating, so it is added here.
+    //
+    // The backoff is deliberately slower than the harness default. MiniMax's
+    // rate limit clears about a minute after it trips, so a 500ms-to-10s
+    // ladder would spend all five attempts inside the window that is still
+    // blocked and each retry would extend the overload. The ladder below
+    // (2s, 4s, 8s, 16s, 32s) spans roughly a minute, which lets the request
+    // through once the limiter releases it. `maxDelayMs` is set to the same
+    // minute because it also bounds the provider-requested delay: MiniMax's
+    // documented recovery time has to be acceptable, not clipped away.
+    //
+    // `QUOTA` is deliberately absent: MiniMax's exhausted-plan-quota error is
+    // not a transient failure, and retrying it only burns attempts.
     return {
       mode: 'normal',
       maxRetries: 5,
@@ -1168,8 +1427,8 @@ export class MiniMaxAdapter extends LlmAdapter {
         'TRANSPORT',
         'STREAM_CLOSED',
       ],
-      initialDelayMs: 500,
-      maxDelayMs: 10_000,
+      initialDelayMs: 2_000,
+      maxDelayMs: 60_000,
       jitterRatio: 0.1,
     }
   }
@@ -1287,10 +1546,12 @@ export class MiniMaxAdapter extends LlmAdapter {
     })
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      throw new LlmError(
-        `MiniMax API request failed (HTTP ${response.status}): ${text || response.statusText}`,
-        response.status === 401 || response.status === 403 ? 'AUTH' : 'TRANSPORT',
-      )
+      const failure = classifyHttpFailure(response.status, text, response.headers)
+      throw new LlmError(failure.message, failure.code, {
+        status: response.status,
+        ...failure.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs },
+        ...failure.requestId === undefined ? {} : { requestId: ProviderRequestId(failure.requestId) },
+      })
     }
     const events = sseStream(response, options.signal ?? new AbortController().signal)
     const open: Map<number, OpenBlock> = new Map()
@@ -1304,11 +1565,21 @@ export class MiniMaxAdapter extends LlmAdapter {
     let errorMessage: string | undefined
     let errorType: string | undefined
     let sawTerminalEvent = false
+    /**
+     * How many stream payloads could not be parsed.
+     *
+     * A payload that is not JSON is skipped, because a provider may send
+     * keep-alive frames. A skipped payload inside a tool block is a plausible
+     * reason for the arguments to be short, so the count is kept for the
+     * failure message.
+     */
+    let droppedPayloads = 0
     for await (const event of events) {
       let payload: Record<string, unknown>
       try {
         payload = JSON.parse(event.data) as Record<string, unknown>
       } catch {
+        droppedPayloads += 1
         continue
       }
       switch (event.event) {
@@ -1387,14 +1658,34 @@ export class MiniMaxAdapter extends LlmAdapter {
             // thinking chain on the next request. It is kept beside the
             // block and stored in the replay envelope.
             current.signature = delta.signature
-          } else if (delta?.type === 'input_json_delta' && current?.kind === 'tool-call' && delta.partial_json !== undefined) {
-            current.text += delta.partial_json
-            yield {
-              type: 'tool-call-delta',
-              index,
-              id: ToolCallId(current.toolId ?? ''),
-              ...(current.toolName !== undefined ? { name: current.toolName } : {}),
-              argumentsDelta: delta.partial_json,
+          } else if (delta?.type === 'input_json_delta' && delta.partial_json !== undefined) {
+            // A provider may deliver the arguments without a start event, so
+            // the block is opened here rather than dropping the fragment.
+            let block = current
+            if (block === undefined) {
+              block = {
+                index,
+                kind: 'tool-call',
+                text: '',
+                toolId: '',
+                toolName: '',
+                startInput: '',
+                signature: '',
+              }
+              open.set(index, block)
+              replayBlocks.push({ type: 'tool-call' })
+              replayIndexes.push(index)
+              yield { type: 'block-start', index, blockType: 'tool-call' }
+            }
+            if (block.kind === 'tool-call') {
+              block.text += delta.partial_json
+              yield {
+                type: 'tool-call-delta',
+                index,
+                id: ToolCallId(block.toolId),
+                ...(block.toolName !== undefined ? { name: block.toolName } : {}),
+                argumentsDelta: delta.partial_json,
+              }
             }
           }
           break
@@ -1417,10 +1708,15 @@ export class MiniMaxAdapter extends LlmAdapter {
               replayBlock.thinkingSignature = current.signature
             }
           } else if (current.kind === 'tool-call') {
-            // A provider may deliver the arguments only in the start event.
-            // Falling back to it keeps the block from ending up empty.
-            const argumentsText = current.text === '' ? current.startInput : current.text
-            assertValidToolArguments(current.toolName, argumentsText)
+            // A provider may deliver the arguments only in the start event,
+            // and it may cut them short. Both candidates are read, so the
+            // block never ends up empty and a truncated fragment does not end
+            // the turn.
+            const argumentsText = pickToolArguments(
+              current.toolName,
+              [current.text, current.startInput],
+              droppedPayloads,
+            )
             yield {
               type: 'block-end',
               index,
