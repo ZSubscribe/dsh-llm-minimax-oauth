@@ -1,7 +1,7 @@
 # dsh-llm-minimax-oauth
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.5-blueviolet)](https://github.com/deepseek-ai/deepseek-harness)
+[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.4.0--rc.1-blueviolet)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node](https://img.shields.io/badge/node-%5E22.19%20%7C%20%3E%3D24-green)](https://nodejs.org)
 [![OAuth](https://img.shields.io/badge/OAuth-2.0%20PKCE-blue)](https://datatracker.ietf.org/doc/html/rfc8628)
 [![Platform](https://img.shields.io/badge/MiniMax-Global%20%7C%20CN-orange)](https://platform.minimax.io)
@@ -49,7 +49,7 @@ separate route ids so the two authentication channels never collide.
 
 ## Prerequisites
 
-- **DeepSeek Harness** `>=0.2.2-rc.3 <0.4.0-0` (the harness accepts a version
+- **DeepSeek Harness** `>=0.2.2-rc.3 <0.5.0-0` (the harness accepts a version
   range here — the harness refuses a plugin whose declared DSH
   requirement does not match the running runtime; see
   [Versions](#versions) for the releases and the range they cover)
@@ -80,6 +80,7 @@ installation), then take a release whose range covers it:
 
 | Plugin version | Supported DSH range | Git tag | Branch |
 | --- | --- | --- | --- |
+| `0.4.0` | `>=0.2.2-rc.3 <0.5.0-0` | `v0.4.0` | `main` |
 | `0.3.4` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.4` | `main` |
 | `0.3.3` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.3` | `main` |
 | `0.3.2` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.2` | `main` |
@@ -91,7 +92,7 @@ installation), then take a release whose range covers it:
 Install the matching release by pinning its tag:
 
 ```sh
-dsh plugin --profile web add "https://github.com/ZSubscribe/dsh-llm-minimax-oauth.git#v0.3.4"
+dsh plugin --profile web add "https://github.com/ZSubscribe/dsh-llm-minimax-oauth.git#v0.4.0"
 ```
 
 The full matrix, including older builds, lives in
@@ -99,7 +100,7 @@ The full matrix, including older builds, lives in
 
 ## Harness compatibility
 
-This plugin targets **DeepSeek Harness `>=0.2.2-rc.3 <0.4.0-0`**. The `0.2.x`
+This plugin targets **DeepSeek Harness `>=0.2.2-rc.3 <0.5.0-0`**. The `0.2.x`
 line changed the LLM message model, and the adapter is written against the new
 vocabulary:
 
@@ -110,6 +111,14 @@ vocabulary:
 | Tool-call id brand | `CallId` | `ToolCallId` |
 | Content blocks | text / reasoning / image / tool-call / tool-result | text / reasoning / image / file / tool-call / tool-addition / tool-removal |
 | Tool declarations | flat `tools` list | flat `tools` list, plus `deferLoading` markers that the route must not put on the wire |
+
+The `0.4.x` line keeps that vocabulary and adds diagnostics around it: a
+response may carry an opaque provider `traceId`, the harness fits the output cap
+to the model's context window before the request leaves the adapter (the
+`max-tokens` finish reason reports the cap it lowered the request to), and an
+image attachment may declare a `coordinateSpace` so that the harness can tell
+the model how to convert preview pixels. None of these change the wire format
+this route speaks, so the same build serves the whole `0.2.x` → `0.4.x` range.
 
 Consequences for this plugin's request serialization:
 

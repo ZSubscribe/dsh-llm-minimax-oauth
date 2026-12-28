@@ -45,7 +45,14 @@ test('the declared DSH range covers every build between the floor and the newest
     '0.3.0-alpha.1',
     '0.3.0-rc.1',
     '0.3.0-rc.2',
+    '0.3.0-rc.3',
+    '0.3.0-rc.4',
+    '0.3.0-rc.5',
     '0.3.0',
+    '0.4.0-alpha.1',
+    '0.4.0-alpha.2',
+    '0.4.0-alpha.3',
+    '0.4.0-rc.1',
   ]
   for (const version of covered) {
     assert.ok(satisfies(version), `DSH ${version} must be supported by ${pkg.engines.dsh}`)
@@ -53,7 +60,7 @@ test('the declared DSH range covers every build between the floor and the newest
 })
 
 test('the declared DSH range refuses builds it was not verified against', () => {
-  for (const version of ['0.2.2-rc.1', '0.2.1-rc.5', '0.4.0', '0.4.0-rc.1', '1.0.0']) {
+  for (const version of ['0.2.2-rc.1', '0.2.1-rc.5', '0.5.0', '0.5.0-rc.1', '1.0.0']) {
     assert.ok(!satisfies(version), `DSH ${version} must not be claimed by ${pkg.engines.dsh}`)
   }
 })
