@@ -53,6 +53,7 @@ test('the declared DSH range covers every build between the floor and the newest
     '0.4.0-alpha.2',
     '0.4.0-alpha.3',
     '0.4.0-rc.1',
+    '0.4.0-rc.2',
   ]
   for (const version of covered) {
     assert.ok(satisfies(version), `DSH ${version} must be supported by ${pkg.engines.dsh}`)
