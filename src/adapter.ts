@@ -73,8 +73,13 @@ import {
   MINIMAX_ERROR_CODE_RATE_LIMIT,
   MINIMAX_ERROR_CODE_USAGE_LIMIT,
   MINIMAX_RATE_LIMIT_RECOVERY_MS,
+  type MiniMaxCatalogModel,
 } from './const.ts'
 import { FileCredentialStore, MiniMaxOAuthError } from './store.ts'
+import {
+  catalogFromDiscoveredModels,
+  probeMiniMaxModels,
+} from './models.ts'
 import { normalizeToolArguments } from './tool-arguments.ts'
 
 /** Serialized token envelope written to the inference env var. */
@@ -766,11 +771,11 @@ function toAnthropicMessages(
 /**
  * Build the thinking configuration for one request.
  *
- * MiniMax's `MiniMax-M3.1-Flash` requires adaptive thinking and rejects
- * `thinking.type="disabled"` with HTTP 400, while the other models accept it.
- * Because the route cannot know which model a caller will pick before the
- * request is built, it always asks for adaptive thinking: the provider then
- * decides whether to think, and no model rejects the request.
+ * MiniMax's `MiniMax-M4` and `MiniMax-M3.1-Flash` require adaptive thinking
+ * and reject `thinking.type="disabled"` with HTTP 400, while the other models
+ * accept it. Because the route cannot know which model a caller will pick
+ * before the request is built, it always asks for adaptive thinking: the
+ * provider then decides whether to think, and no model rejects the request.
  * @returns the wire thinking configuration.
  */
 function thinkingConfiguration(): AnthropicThinking {
@@ -1327,6 +1332,14 @@ export class MiniMaxAdapter extends LlmAdapter {
   private readonly displayName: string
   private readonly store: FileCredentialStore | undefined
   private readonly resolveAttachments: MiniMaxAttachmentResolver | undefined
+  private readonly onModelsUpdated: ((provider: string) => void) | undefined
+  /**
+   * Catalog discovered from the provider at plugin start (or after login).
+   *
+   * `undefined` means no successful probe has happened yet, so the built-in
+   * catalog is advertised. A failed refresh keeps whatever was there before.
+   */
+  private detectedCatalog: readonly MiniMaxCatalogModel[] | undefined
 
   constructor(
     options: {
@@ -1343,6 +1356,14 @@ export class MiniMaxAdapter extends LlmAdapter {
        * `UNSUPPORTED_CONTENT` instead of silently dropping the picture.
        */
       resolveAttachments?: MiniMaxAttachmentResolver
+      /**
+       * Called after a successful probe replaces the advertised catalog.
+       *
+       * The host caches what `listModels()` returns until it hears
+       * `llm/models-updated`, so the plugin forwards that notification from
+       * here once the background discovery finishes.
+       */
+      onModelsUpdated?: (provider: string) => void
     } = {},
   ) {
     super()
@@ -1351,6 +1372,45 @@ export class MiniMaxAdapter extends LlmAdapter {
     this.displayName = options.displayName ?? 'MiniMax (OAuth)'
     this.store = options.store
     this.resolveAttachments = options.resolveAttachments
+    this.onModelsUpdated = options.onModelsUpdated
+  }
+
+  /**
+   * Ask the provider which models this OAuth session can use and replace the
+   * advertised catalog with that list.
+   *
+   * Runs once at plugin start (i.e. every DSH boot) and again after a login
+   * completes. It never throws: missing credentials, network failures and
+   * malformed responses all leave the built-in catalog (or the last successful
+   * discovery) in place so the picker keeps working offline.
+   *
+   * @returns `true` when a non-empty list was discovered and applied.
+   */
+  async refreshModelCatalog(): Promise<boolean> {
+    try {
+      const { token } = await this.resolveAccessToken()
+      const discovered = await probeMiniMaxModels({
+        baseUrl: token.inference_base_url,
+        accessToken: token.access,
+      })
+      const catalog = catalogFromDiscoveredModels(discovered)
+      if (catalog.length === 0) return false
+      this.detectedCatalog = catalog
+      try {
+        this.onModelsUpdated?.(this.providerId)
+      } catch {
+        // A host listener failure must not turn a successful discovery into a
+        // failed probe; the catalog has already been replaced above.
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** The catalog currently advertised: discovered when available, else built in. */
+  private modelCatalog(): readonly MiniMaxCatalogModel[] {
+    return this.detectedCatalog ?? MINIMAX_DEFAULT_MODEL_CATALOG
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
@@ -1449,22 +1509,28 @@ export class MiniMaxAdapter extends LlmAdapter {
     }
   }
 
-  override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
-    return Promise.resolve(MINIMAX_DEFAULT_MODEL_CATALOG.map((entry) => {
+  override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    // A route with no credential cannot serve a request, so it must not offer
+    // models in the picker. This is the same rule as the built-in pi-ai
+    // adapter: choosing a model from an unauthenticated region otherwise ends
+    // in MISSING_CREDENTIAL on the first message.
+    if (readSerializedToken(this.envVar) === undefined) return []
+    return this.modelCatalog().map((entry) => {
       const info: LlmModelInfo = {
         provider,
         id: entry.id,
         name: entry.name,
-        // MiniMax's M3 models accept images; the M2.7 line is text only. The
-        // declaration is what lets the harness hand a real image block to
-        // this route instead of projecting it to text.
+        // MiniMax's M4/M3 models and the hosted DeepSeek-Flash accept images;
+        // the M2.7 line is text only. The declaration is what lets the harness
+        // hand a real image block to this route instead of projecting it to
+        // text.
         inputModalities: entry.inputModalities,
       }
       if (entry.description !== undefined) {
         return { ...info, description: entry.description }
       }
       return info
-    }))
+    })
   }
 
   override resolveModel(
@@ -1472,7 +1538,7 @@ export class MiniMaxAdapter extends LlmAdapter {
     model: string,
     _signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
-    const configured = MINIMAX_DEFAULT_MODEL_CATALOG.find((entry) => entry.id === model)
+    const configured = this.modelCatalog().find((entry) => entry.id === model)
     const info: LlmResolvedModelInfo = {
       provider,
       id: model,

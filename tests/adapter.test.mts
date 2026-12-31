@@ -90,19 +90,38 @@ test('adapter: providerInfo returns OAuth label', () => {
   assert.equal(info.name, 'MiniMax (OAuth)')
 })
 
-test('adapter: listModels exposes M3, M3.1-Flash, M2.7, M2.7-highspeed', async () => {
+test('adapter: listModels exposes M4, M3, DeepSeek-Flash and the M2.7 line', async () => {
+  process.env[MINIMAX_INFERENCE_ENV_VAR] = JSON.stringify({
+    access: 'test-access-token',
+    refresh: 'test-refresh-token',
+    expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    inference_base_url: 'https://api.minimaxi.com/anthropic',
+    oauth_base_url: 'https://account.minimaxi.com',
+  })
   const adapter = makeAdapter(MINIMAX_INFERENCE_ENV_VAR)
-  const models = await adapter.listModels(MINIMAX_PROVIDER_ID)
+  let models
+  try {
+    models = await adapter.listModels(MINIMAX_PROVIDER_ID)
+  } finally {
+    delete process.env[MINIMAX_INFERENCE_ENV_VAR]
+  }
   const ids = models.map((m) => m.id)
-  assert.ok(ids.includes('MiniMax-M3'), `M3 missing in ${ids.join(',')}`)
-  assert.ok(ids.includes('MiniMax-M3.1-Flash'))
-  assert.ok(ids.includes('MiniMax-M2.7'))
-  assert.ok(ids.includes('MiniMax-M2.7-highspeed'))
-  // MiniMax's M3 line accepts images; the M2.7 line is text only.
+  for (const id of [
+    'MiniMax-M4',
+    'MiniMax-M3.1-Flash',
+    'MiniMax-M3',
+    'DeepSeek-Flash',
+    'MiniMax-M2.7',
+    'MiniMax-M2.7-highspeed',
+  ]) {
+    assert.ok(ids.includes(id), `${id} missing in ${ids.join(',')}`)
+  }
+  // The M4/M3 lines and the hosted DeepSeek-Flash accept images; the M2.7
+  // line is text only.
   for (const model of models) {
-    const expected = model.id.startsWith('MiniMax-M3')
-      ? ['text', 'image']
-      : ['text']
+    const expected = model.id.startsWith('MiniMax-M2.7')
+      ? ['text']
+      : ['text', 'image']
     assert.deepEqual(model.inputModalities, expected, `${model.id} must declare its input modalities`)
   }
 })
@@ -128,6 +147,18 @@ test('adapter: resolveModel reports text-only input for the M2.7 line', async ()
   const adapter = makeAdapter(MINIMAX_INFERENCE_ENV_VAR)
   const info = await adapter.resolveModel(MINIMAX_PROVIDER_ID, 'MiniMax-M2.7')
   assert.deepEqual(info.inputModalities, ['text'])
+})
+
+test('adapter: resolveModel exposes the 1M context and output caps of M4 and DeepSeek-Flash', async () => {
+  const adapter = makeAdapter(MINIMAX_INFERENCE_ENV_VAR)
+  const m4 = await adapter.resolveModel(MINIMAX_PROVIDER_ID, 'MiniMax-M4')
+  assert.equal(m4.context?.contextWindow, 1_000_000)
+  assert.equal(m4.defaultMaxTokens, 262_144)
+  assert.deepEqual(m4.inputModalities, ['text', 'image'])
+  const deepseek = await adapter.resolveModel(MINIMAX_PROVIDER_ID, 'DeepSeek-Flash')
+  assert.equal(deepseek.context?.contextWindow, 1_000_000)
+  assert.equal(deepseek.defaultMaxTokens, 393_216)
+  assert.deepEqual(deepseek.inputModalities, ['text', 'image'])
 })
 
 test('readSerializedToken: parses a valid envelope', () => {

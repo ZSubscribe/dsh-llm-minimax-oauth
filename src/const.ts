@@ -162,25 +162,27 @@ export const MINIMAX_REASONING_EFFORTS: readonly string[] = [
  * Default model catalog for the MiniMax Coding Plan OAuth (Global and CN).
  *
  * The list is sourced from `pi-ai`'s built-in `minimax` provider data file
- * (verified against `@earendil-works/pi-ai@1.1.0/dist/providers/data/minimax.json`)
- * and from the OpenClaw reference catalog
- * (`extensions/minimax/provider-models.ts`). Adding or removing models here
- * is a single-source-of-truth change: `listModels()` and `resolveModel()`
- * both read from this array.
+ * (verified against `@earendil-works/pi-ai@1.1.0/dist/providers/data/minimax.json`),
+ * the OpenClaw reference catalog (`extensions/minimax/provider-models.ts`),
+ * and the MiniMax open-platform model docs
+ * (https://platform.minimax.cn/docs/guides/text-models-matrix). Adding or
+ * removing models here is a single-source-of-truth change: `listModels()` and
+ * `resolveModel()` both read from this array.
  *
  * The catalog advertises the *provider's* context window and output cap.
- * Input modalities come from the same provider data: the M3 generation
- * accepts images (the route inlines the stored bytes through the attachment
- * service), while the M2.7 generation is text-only, so the harness projects
- * images to deterministic text for those models.
+ * Input modalities come from the same provider data: the M4 generation, the M3
+ * generation, and the hosted DeepSeek-Flash accept images (the route inlines
+ * the stored bytes through the attachment service), while the M2.7 generation
+ * is text-only, so the harness projects images to deterministic text for those
+ * models.
  */
 export const MINIMAX_DEFAULT_MODEL_CATALOG: readonly MiniMaxCatalogModel[] = [
   {
-    id: 'MiniMax-M3',
-    name: 'MiniMax M3',
-    description: 'Latest MiniMax flagship model, 1M context (recommended).',
+    id: 'MiniMax-M4',
+    name: 'MiniMax M4',
+    description: 'Latest MiniMax flagship native multimodal model, 1M context (recommended).',
     contextWindow: 1_000_000,
-    maxTokens: 524_288,
+    maxTokens: 262_144,
     inputModalities: ['text', 'image'],
   },
   {
@@ -189,6 +191,22 @@ export const MINIMAX_DEFAULT_MODEL_CATALOG: readonly MiniMaxCatalogModel[] = [
     description: 'Lower-cost M3.1 variant, 1M context.',
     contextWindow: 1_000_000,
     maxTokens: 524_288,
+    inputModalities: ['text', 'image'],
+  },
+  {
+    id: 'MiniMax-M3',
+    name: 'MiniMax M3',
+    description: 'Previous-generation MiniMax flagship model, 1M context.',
+    contextWindow: 1_000_000,
+    maxTokens: 524_288,
+    inputModalities: ['text', 'image'],
+  },
+  {
+    id: 'DeepSeek-Flash',
+    name: 'DeepSeek Flash',
+    description: 'DeepSeek V4.1 Flash hosted on MiniMax, 1M context.',
+    contextWindow: 1_000_000,
+    maxTokens: 393_216,
     inputModalities: ['text', 'image'],
   },
   {

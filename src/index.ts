@@ -50,6 +50,14 @@ export type {
   SerializedToken,
 } from './adapter.ts'
 
+export {
+  MINIMAX_MODELS_PROBE_TIMEOUT_MS,
+  parseMiniMaxModelPage,
+  probeMiniMaxModels,
+  catalogFromDiscoveredModels,
+} from './models.ts'
+export type { MiniMaxDiscoveredModel, ProbeMiniMaxModelsOptions } from './models.ts'
+
 export { normalizeToolArguments, parsePartialJson } from './tool-arguments.ts'
 export type { ToolArguments } from './tool-arguments.ts'
 

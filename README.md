@@ -80,6 +80,7 @@ installation), then take a release whose range covers it:
 
 | Plugin version | Supported DSH range | Git tag | Branch |
 | --- | --- | --- | --- |
+| `0.4.2` | `>=0.2.2-rc.3 <0.5.0-0` | `v0.4.2` | `main` |
 | `0.4.1` | `>=0.2.2-rc.3 <0.5.0-0` | `v0.4.1` | `main` |
 | `0.4.0` | `>=0.2.2-rc.3 <0.5.0-0` | `v0.4.0` | `main` |
 | `0.3.4` | `>=0.2.2-rc.3 <0.4.0-0` | `v0.3.4` | `main` |
@@ -93,7 +94,7 @@ installation), then take a release whose range covers it:
 Install the matching release by pinning its tag:
 
 ```sh
-dsh plugin --profile web add "https://github.com/ZSubscribe/dsh-llm-minimax-oauth.git#v0.4.1"
+dsh plugin --profile web add "https://github.com/ZSubscribe/dsh-llm-minimax-oauth.git#v0.4.2"
 ```
 
 The full matrix, including older builds, lives in
@@ -193,20 +194,48 @@ After login, set the default model in `~/.dsh/settings.yaml`:
 ```yaml
 agent-default-model:
   provider: minimax-portal   # or minimax-portal-cn
-  model: MiniMax-M3
+  model: MiniMax-M4
 ```
 
 ## Models unlocked
 
-Two custom providers are registered, both exposing the same catalog:
+Two custom providers are registered:
 
 - `minimax-portal` → `https://api.minimax.io/anthropic` (Global)
 - `minimax-portal-cn` → `https://api.minimaxi.com/anthropic` (CN)
 
-Both expose `MiniMax-M3` (1M context), `MiniMax-M3.1-Flash` (1M context),
-`MiniMax-M2.7`, and `MiniMax-M2.7-highspeed`.
+Once a region is signed in, it exposes `MiniMax-M4` (1M context),
+`MiniMax-M3.1-Flash` (1M context), `MiniMax-M3` (1M context),
+`DeepSeek-Flash` (1M context, hosted by MiniMax), `MiniMax-M2.7`, and
+`MiniMax-M2.7-highspeed`. A region with no stored credential advertises no
+models: signing in to the CN portal does not make the signed-out Global route
+selectable.
 
-`MiniMax-M3` is the default and recommended for the Coding Plan.
+`MiniMax-M4` is the default and recommended for the Coding Plan.
+
+### Dynamic model discovery
+
+The list above is the built-in fallback catalog. On every plugin start (each
+DSH boot) the plugin probes the provider's Anthropic-compatible
+`GET {inference_base_url}/v1/models` endpoint with the stored OAuth token and
+advertises the ids that endpoint returns:
+
+- Known ids keep their curated names, descriptions, context window, output cap
+  and input modalities from the built-in catalog, in the built-in order.
+- A model not in the built-in catalog is appended in provider order using its
+  `display_name` (or its id) and conservative metadata: 1M context window,
+  8192 output tokens, text-only.
+- A model the provider no longer lists disappears from the picker.
+- A region with no stored credential advertises nothing (`listModels()`
+  returns `[]`), so the picker never offers a model whose first request would
+  fail with `MISSING_CREDENTIAL`.
+
+The probe runs in the background, so plugin startup never waits on the
+network, and it runs again after a successful login. A successful probe, a
+login and a logout each emit `llm/models-updated` for that provider so the
+host reloads the picker immediately. When the network is unreachable, or the
+endpoint returns an error or an empty/malformed list, the previous catalog
+stays in place (the built-in one before any successful probe).
 
 ### Input modalities
 
@@ -215,8 +244,8 @@ The route speaks the same content-block vocabulary as MiniMax:
 | Modality | Support |
 | --- | --- |
 | Text | Yes |
-| Image | Yes — `MiniMax-M3` and `MiniMax-M3.1-Flash` (`inputModalities: ['text', 'image']`) |
-| Thinking | Yes — every model; `MiniMax-M3.1-Flash` forces thinking on |
+| Image | Yes — `MiniMax-M4`, `MiniMax-M3`, `MiniMax-M3.1-Flash`, and `DeepSeek-Flash` (`inputModalities: ['text', 'image']`) |
+| Thinking | Yes — every model; `MiniMax-M4` and `MiniMax-M3.1-Flash` require adaptive thinking |
 
 Images are read through the harness attachment service (the adapter asks
 the service for the request variant and inlines the bytes as an
@@ -225,11 +254,12 @@ Anthropic `image` part). The M2.7 generation declares
 deterministic text placeholders instead of failing the request.
 
 The adapter always asks for `thinking: { type: 'adaptive' }` — MiniMax
-rejects `thinking: { type: 'disabled' }` on `MiniMax-M3.1-Flash`. Provider
-thinking comes back as a harness reasoning block, and its signature is
-carried in the replay envelope so a follow-up turn sends the thinking
-back unchanged. Reasoning effort (`low`/`medium`/`high`/`xhigh`/`max`)
-is forwarded as `output_config.effort` when the harness asks for it.
+rejects `thinking: { type: 'disabled' }` on `MiniMax-M4` and
+`MiniMax-M3.1-Flash`. Provider thinking comes back as a harness reasoning
+block, and its signature is carried in the replay envelope so a follow-up
+turn sends the thinking back unchanged. Reasoning effort
+(`low`/`medium`/`high`/`xhigh`/`max`) is forwarded as `output_config.effort`
+when the harness asks for it.
 
 ## Screenshots
 

@@ -28,14 +28,21 @@ import {
 function makeCtx() {
   const provided = {}
   const disposers = []
+  const registeredAdapters = []
+  const events = []
   const ctx = {
+    emit(event, ...args) {
+      events.push([event, ...args])
+    },
     reflect: {
       provide(key, value) {
         provided[key] = value
       },
     },
     llm: {
-      registerAdapter() {},
+      registerAdapter(providerIds, adapter) {
+        registeredAdapters.push({ providerIds, adapter })
+      },
       registerConfigurableProviders() {},
     },
     webServer: {
@@ -49,7 +56,7 @@ function makeCtx() {
       return () => {}
     },
   }
-  return { ctx, provided, disposers }
+  return { ctx, provided, disposers, registeredAdapters, events }
 }
 
 function jsonResponse(status, body) {
@@ -191,7 +198,7 @@ test('apply: CN login writes the CN provider and env var, leaving Global untouch
       }),
   })
 
-  const { ctx, provided } = makeCtx()
+  const { ctx, provided, events } = makeCtx()
   try {
     await apply(ctx)
     const surface = provided.minimaxOauth
@@ -214,10 +221,18 @@ test('apply: CN login writes the CN provider and env var, leaving Global untouch
     const status = await surface.status()
     const cn = status.find((item) => item.provider.id === MINIMAX_PROVIDER_ID_CN)
     assert.equal(cn.logged_in, true)
+    assert.ok(
+      events.some(([event, provider]) => event === 'llm/models-updated' && provider === MINIMAX_PROVIDER_ID_CN),
+      'login must announce the provider so the picker reloads its models',
+    )
 
     await surface.logout(MINIMAX_PROVIDER_ID_CN)
     assert.equal(process.env[MINIMAX_INFERENCE_ENV_VAR_CN], undefined)
     assert.equal(await surface.store.read(MINIMAX_PROVIDER_ID_CN), undefined)
+    assert.ok(
+      events.filter(([event, provider]) => event === 'llm/models-updated' && provider === MINIMAX_PROVIDER_ID_CN).length >= 2,
+      'logout must announce the provider again so its models disappear',
+    )
   } finally {
     restoreFetch()
     await home.restore()
@@ -258,4 +273,56 @@ test('apply: logout aborts a pending poll without surfacing an error', async () 
   }
 
   assert.deepEqual(rejections, [], 'aborting a poll must not leave an unhandled rejection')
+})
+
+test('apply: startup probes the model list for an existing credential', async () => {
+  const home = await setupHome()
+  const token = {
+    access: 'startup-access',
+    refresh: 'startup-refresh',
+    expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    inference_base_url: 'https://api.minimaxi.com/anthropic',
+    oauth_base_url: 'https://account.minimaxi.com',
+  }
+  process.env[MINIMAX_INFERENCE_ENV_VAR_CN] = JSON.stringify(token)
+  const originalFetch = globalThis.fetch
+  let modelsRequested = false
+  globalThis.fetch = async (url, init) => {
+    const u = new URL(String(url))
+    if (u.pathname === '/anthropic/v1/models') {
+      modelsRequested = true
+      assert.equal(init.headers.authorization, 'Bearer startup-access')
+      return jsonResponse(200, { data: [{ id: 'MiniMax-M9', display_name: 'MiniMax M9' }], has_more: false })
+    }
+    throw new Error(`unexpected fetch: ${url}`)
+  }
+
+  const { ctx, registeredAdapters, events } = makeCtx()
+  try {
+    await apply(ctx)
+    const cn = registeredAdapters.find((entry) => entry.providerIds.includes(MINIMAX_PROVIDER_ID_CN))
+    const global = registeredAdapters.find((entry) => entry.providerIds.includes(MINIMAX_PROVIDER_ID))
+    assert.ok(cn, 'apply() must register the CN adapter')
+    assert.ok(global, 'apply() must register the Global adapter')
+    // Only CN is signed in in this scenario. The Global route has no
+    // credential and must not advertise models that would fail to run.
+    assert.deepEqual(await global.adapter.listModels(MINIMAX_PROVIDER_ID), [])
+    const models = await waitFor(async () => {
+      const list = await cn.adapter.listModels(MINIMAX_PROVIDER_ID_CN)
+      return list.some((entry) => entry.id === 'MiniMax-M9') ? list : undefined
+    }, 'the startup model probe to update the adapter')
+    assert.equal(modelsRequested, true)
+    assert.deepEqual(models.map((entry) => entry.id), ['MiniMax-M9'])
+    assert.ok(
+      events.some(([event, provider]) => event === 'llm/models-updated' && provider === MINIMAX_PROVIDER_ID_CN),
+      'a successful background probe must announce the replaced catalog',
+    )
+    assert.ok(
+      !events.some(([event, provider]) => event === 'llm/models-updated' && provider === MINIMAX_PROVIDER_ID),
+      'the signed-out Global route must not be announced',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+    await home.restore()
+  }
 })

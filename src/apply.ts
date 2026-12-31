@@ -236,6 +236,8 @@ export async function apply(ctx: Context) {
 
   /** Per-provider in-flight login state. */
   const inflight = new Map<string, InFlightFlow>()
+  /** Provider route id -> adapter, so a completed login can refresh its catalog. */
+  const adaptersByProvider = new Map<string, MiniMaxAdapter>()
 
   const statusOne = async (profile: MiniMaxProviderProfile) => {
     const state = await mirrorTokenToEnv(store, profile)
@@ -298,6 +300,14 @@ export async function apply(ctx: Context) {
             signal: controller.signal,
           })
           writeTokenToEnv(profile.envVar, state)
+          // The picker may have been showing this region as signed out (no
+          // models). Announce the credential before the probe so the built-in
+          // catalog becomes selectable even when the live discovery fails.
+          ctx.emit('llm/models-updated', providerId)
+          // The new credential may unlock a different set of models than the
+          // one advertised at boot. Refresh in the background; a successful
+          // probe announces the replacement catalog itself.
+          void adaptersByProvider.get(providerId)?.refreshModelCatalog()
           return state
         } catch (err) {
           // This poll runs unattended for up to the device-code lifetime. If
@@ -354,7 +364,12 @@ export async function apply(ctx: Context) {
       }
       await store.clear(providerId)
       const profile = profileById(providerId)
-      if (profile !== undefined) delete process.env[profile.envVar]
+      if (profile !== undefined) {
+        delete process.env[profile.envVar]
+        // The route no longer has a credential: tell the picker to reload so
+        // this region's models disappear instead of failing on selection.
+        ctx.emit('llm/models-updated', profile.id)
+      }
     },
     homePath: home.credentialsPath,
   }
@@ -372,15 +387,29 @@ export async function apply(ctx: Context) {
   // unsupported image instead of sending a request without it.
   const resolveAttachments = (): MiniMaxAttachmentStore | undefined =>
     ctx.get('attachments') as MiniMaxAttachmentStore | undefined
-  for (const profile of DEFAULT_PROVIDER_PROFILES) {
-    const adapter = new MiniMaxAdapter({
+  const adapters = DEFAULT_PROVIDER_PROFILES.map((profile) => ({
+    profile,
+    adapter: new MiniMaxAdapter({
       envVar: profile.envVar,
       providerId: profile.id,
       displayName: `${profile.label} OAuth`,
       store,
       resolveAttachments,
-    })
+      onModelsUpdated: (provider) => ctx.emit('llm/models-updated', provider),
+    }),
+  }))
+  for (const { profile, adapter } of adapters) {
+    adaptersByProvider.set(profile.id, adapter)
     ctx.llm.registerAdapter([profile.id], adapter)
+  }
+  // Probe each region's model list in the background on every plugin start
+  // (i.e. every DSH boot). The built-in catalog is served until the probe
+  // succeeds, and a failure leaves it in place, so startup never blocks on
+  // the network and offline use keeps working. The method never rejects; the
+  // `catch` is a guard so a future regression cannot become an unhandled
+  // rejection in the host process.
+  for (const { adapter } of adapters) {
+    void adapter.refreshModelCatalog().catch(() => false)
   }
   ctx.llm.registerConfigurableProviders(
     DEFAULT_PROVIDER_PROFILES.map((profile) => ({
